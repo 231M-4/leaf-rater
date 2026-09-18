@@ -68,7 +68,14 @@ input.code{font-family:var(--mono);font-weight:500;letter-spacing:.02em}
 .stat .v{font:500 22px var(--mono);font-variant-numeric:tabular-nums;letter-spacing:-.02em}
 .stat.total .v{font-size:26px;font-weight:500}
 .stat .k{font-size:11.5px;color:var(--ink2);display:flex;align-items:center}
-.stage{background:#0B0F0D;border-radius:6px;overflow:auto;max-height:68vh;border:1px solid var(--line)}
+.stageout{position:relative}
+.stage{background:#0B0F0D;border-radius:6px;overflow:auto;max-height:72vh;border:1px solid var(--line)}
+.float{position:absolute;top:8px;right:8px;display:flex;flex-direction:column;gap:6px;z-index:3}
+.float button,.float .fslider{width:40px;height:40px;border-radius:6px;border:1px solid rgba(255,255,255,.25);background:rgba(10,14,12,.72);color:#fff;font:600 17px var(--body);display:flex;align-items:center;justify-content:center;cursor:pointer;backdrop-filter:blur(6px);padding:0}
+.float button:active,.float button[aria-pressed=true]{background:rgba(255,255,255,.9);color:#0B0F0D}
+.float .fslider{height:120px;flex-direction:column;gap:4px;font-size:10px;letter-spacing:.04em}
+.float .fslider input{writing-mode:vertical-lr;direction:rtl;width:18px;height:86px;accent-color:#fff;margin:0}
+.float .fslider input::-webkit-slider-runnable-track{width:4px}
 .stage .wrap{position:relative;line-height:0}
 .stage canvas{width:100%;height:auto;display:block}
 .stage canvas.ov{position:absolute;inset:0;touch-action:none;cursor:crosshair}
@@ -113,11 +120,12 @@ td.num,th.num{text-align:right;font-family:var(--mono);font-variant-numeric:tabu
 <input type="file" id="camInput" accept="image/*" capture="environment" hidden>
 <input type="file" id="libInput" accept="image/*" hidden>
 <input type="file" id="batchInput" accept="image/*" multiple hidden>
+<input type="file" id="zipInput" accept=".zip,application/zip" hidden>
 
 <script>
 (() => {
 'use strict';
-const APP_VERSION = '0.3.1';
+const APP_VERSION = '0.4.1';
 const ENGINE = 'rf-pixel-16f';
 const MAXSIDE = 768, F = 16;
 const CLS = [null, {name:'Healthy',rgb:[0,166,81],ov:[40,140,255],css:'var(--healthy)'}, {name:'Chlorotic',rgb:[255,212,0],ov:[200,60,255],css:'var(--chlor)'}, {name:'Necrotic',rgb:[215,38,61],ov:[255,40,70],css:'var(--necr)'}];
@@ -195,6 +203,25 @@ function makeZip(files) {
   const end = new DataView(new ArrayBuffer(22)); end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true); end.setUint32(12, csize, true); end.setUint32(16, off, true);
   return new Blob([...parts, ...central, end.buffer], {type: 'application/zip'});
 }
+
+async function readZip(buf) {
+  const u8 = new Uint8Array(buf), dv = new DataView(buf), dec = new TextDecoder(); let eocd = -1;
+  for (let i = u8.length - 22; i >= Math.max(0, u8.length - 70000); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error('This is not a ZIP file.');
+  const n = dv.getUint16(eocd + 10, true); let off = dv.getUint32(eocd + 16, true); const out = {};
+  for (let k = 0; k < n; k++) {
+    if (dv.getUint32(off, true) !== 0x02014b50) break;
+    const method = dv.getUint16(off + 10, true), csize = dv.getUint32(off + 20, true), nl = dv.getUint16(off + 28, true), el = dv.getUint16(off + 30, true), cl = dv.getUint16(off + 32, true), lho = dv.getUint32(off + 42, true);
+    const name = dec.decode(u8.subarray(off + 46, off + 46 + nl)); off += 46 + nl + el + cl;
+    const lnl = dv.getUint16(lho + 26, true), lel = dv.getUint16(lho + 28, true), start = lho + 30 + lnl + lel; let data = u8.slice(start, start + csize);
+    if (method === 8) { if (!window.DecompressionStream) throw new Error('This ZIP is compressed and cannot be read here.'); data = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()); }
+    else if (method !== 0) throw new Error('Unsupported ZIP compression.');
+    out[name] = data;
+  }
+  return out;
+}
+const zText = (z, name) => z[name] ? new TextDecoder().decode(z[name]) : null;
+const zJson = (z, name) => { const t = zText(z, name); return t ? JSON.parse(t) : null; };
 
 /* ---------- image decode ---------- */
 async function decode(blob) {
@@ -402,6 +429,7 @@ async function viewHome(t) {
       ${clfs.length ? clfs.map(c => { const cc = classCounts(c.samples); return `<button class="sess" data-act="openclf" data-id="${c.id}"><span class="t"><b>${esc(c.name)}</b><span class="muted">${esc(c.crop)} · samples ${cc[0]} / ${cc[1]} / ${cc[2]}${c.pending.y.length ? ' · ' + c.pending.y.length + ' corrections waiting' : ''}</span></span><span class="chip ${c.locked ? 'on' : ''}">${c.locked ? 'v' + c.version + ' locked' : (c.version ? 'v' + (c.version + 1) + ' in training' : 'in training')}</span></button>`; }).join('')
         : `<p class="muted">None yet.</p>`}</section>`;
   }
+  html += `<section class="row"><button class="btn" data-act="import">Import a ZIP from another device</button></section>`;
   html += `<p class="muted" style="font-size:13px">Tints on screen (blue, purple, red) are chosen to stand out from leaf colours; exported masks use green, yellow and red. ${DB.persistent() ? 'Everything is stored in this browser on this device only. Export regularly.' : 'Device storage is unavailable here, so data lasts only until this page is closed.'}</p>`;
   $('#view').innerHTML = html;
 }
@@ -578,20 +606,29 @@ function viewEditor() {
   $('#view').innerHTML = `
     ${E.warn.map(w => `<div class="note">${esc(w)}</div>`).join('')}
     ${k !== 'trainref' ? `<div class="stats" id="stats"></div>` : ''}
-    <div class="stage" id="stage"><div class="wrap" id="wrap"><canvas id="cvBase"></canvas><canvas id="cvOv" class="ov"></canvas></div></div>
+    <div class="stageout"><div class="stage" id="stage"><div class="wrap" id="wrap"><canvas id="cvBase"></canvas><canvas id="cvOv" class="ov"></canvas></div></div>
+      <div class="float"><button type="button" data-f="zin" aria-label="Zoom in">+</button><button type="button" data-f="zout" aria-label="Zoom out">−</button><label class="fslider" aria-label="Tint"><input type="range" id="opac" min="0" max="100" value="70">tint</label><button type="button" id="peek" aria-label="Hold to hide tint" title="Hold to see the bare photo">👁</button><button type="button" data-act="undo" aria-label="Undo">↶</button></div></div>
     <p class="muted" style="font-size:13.5px">${hint}</p>
-    <div class="tools" role="toolbar" aria-label="Brushes">${tools.map(t => `<button class="tool" data-tool="${t[0]}" aria-pressed="${E.tool === t[0]}">${t[2] ? `<i class="sw" style="background:${t[2]};margin:0"></i>` : ''}${t[1]}</button>`).join('')}<button class="tool" data-act="undo">Undo</button></div>
-    <div class="ctrl"><label>Brush <input type="range" id="size" min="2" max="40" value="${E.size}"></label><label>Tint <input type="range" id="opac" min="0" max="100" value="70"></label><label>Zoom <input type="range" id="zoom" min="1" max="4" step="0.5" value="1"></label></div>
+    <div class="tools" role="toolbar" aria-label="Brushes">${tools.map(t => `<button class="tool" data-tool="${t[0]}" aria-pressed="${E.tool === t[0]}">${t[2] ? `<i class="sw" style="background:${t[2]};margin:0"></i>` : ''}${t[1]}</button>`).join('')}</div>
+    <div class="ctrl"><label>Brush size <input type="range" id="size" min="2" max="40" value="${E.size}"></label></div>
     ${!train ? `<div class="panel"><label class="check"><input type="checkbox" id="keepOrig" ${E.keepOrig ? 'checked' : ''} ${E.orig || E.keepOrig ? '' : 'disabled'}><span><b>Keep the full-resolution original</b> for publication or presentation. It is added to the session ZIP.</span></label><label class="field">Note (optional)<input type="text" id="notes" value="${esc(E.notes)}" placeholder="e.g. lower canopy, leaf curled"></label>${E.rec ? `<button class="btn quiet danger" data-act="delleaf" style="align-self:flex-start">Delete this rating</button>` : ''}</div>` : ''}`;
   const cb = $('#cvBase'), co = $('#cvOv'); cb.width = co.width = E.w; cb.height = co.height = E.h; cb.getContext('2d').drawImage(E.base, 0, 0);
   E.og = co.getContext('2d'); E.ov = E.og.createImageData(E.w, E.h); paintOverlay(0, 0, E.w, E.h); co.style.opacity = E.noImg ? 1 : .7; setTool(E.tool); updateStats();
   $('#size').addEventListener('input', e => E.size = +e.target.value);
   $('#opac').addEventListener('input', e => co.style.opacity = E.noImg ? 1 : e.target.value / 100);
-  $('#zoom').addEventListener('input', e => { E.zoom = +e.target.value; $('#wrap').style.width = (E.zoom * 100) + '%'; });
+  const setZoom = z => { const st = $('#stage'), fx = (st.scrollLeft + st.clientWidth / 2) / st.scrollWidth, fy = (st.scrollTop + st.clientHeight / 2) / st.scrollHeight; E.zoom = Math.min(6, Math.max(1, z)); $('#wrap').style.width = (E.zoom * 100) + '%'; st.scrollLeft = fx * st.scrollWidth - st.clientWidth / 2; st.scrollTop = fy * st.scrollHeight - st.clientHeight / 2; };
+  document.querySelectorAll('[data-f]').forEach(bt => bt.addEventListener('click', () => setZoom(bt.dataset.f === 'zin' ? E.zoom * 1.5 : E.zoom / 1.5)));
+  const pk = $('#peek'), peekOn = e => { e.preventDefault(); co.style.opacity = 0; pk.setAttribute('aria-pressed', 'true'); }, peekOff = () => { co.style.opacity = E.noImg ? 1 : $('#opac').value / 100; pk.setAttribute('aria-pressed', 'false'); };
+  pk.addEventListener('pointerdown', peekOn); pk.addEventListener('pointerup', peekOff); pk.addEventListener('pointercancel', peekOff); pk.addEventListener('pointerleave', peekOff);
+  let pinch = null; // two-finger pinch zoom on the stage
+  const stg = $('#stage');
+  stg.addEventListener('touchstart', e => { if (e.touches.length === 2) pinch = {d: Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY), z: E.zoom}; }, {passive: true});
+  stg.addEventListener('touchmove', e => { if (pinch && e.touches.length === 2) { e.preventDefault(); const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY); setZoom(pinch.z * d / pinch.d); } }, {passive: false});
+  stg.addEventListener('touchend', () => { pinch = null; }, {passive: true});
   let last = null;
   const pos = e => { const r = co.getBoundingClientRect(); return [(e.clientX - r.left) * E.w / r.width, (e.clientY - r.top) * E.h / r.height]; };
-  co.addEventListener('pointerdown', e => { if (E.tool === 'pan') return; e.preventDefault(); if (E.tool === 'pickbg' || E.tool === 'keep') { tapTool(pos(e)); return; } co.setPointerCapture(e.pointerId); pushUndo(); last = pos(e); stroke(last, last); });
-  co.addEventListener('pointermove', e => { if (!last) return; const p = pos(e); stroke(last, p); last = p; });
+  co.addEventListener('pointerdown', e => { if (E.tool === 'pan' || (e.pointerType === 'touch' && !e.isPrimary)) return; e.preventDefault(); if (E.tool === 'pickbg' || E.tool === 'keep') { tapTool(pos(e)); return; } co.setPointerCapture(e.pointerId); pushUndo(); last = pos(e); stroke(last, last); });
+  co.addEventListener('pointermove', e => { if (!last || pinch) return; const p = pos(e); stroke(last, p); last = p; });
   const end = () => { if (!last) return; last = null; updateStats(); };
   co.addEventListener('pointerup', end); co.addEventListener('pointercancel', end);
   if (k === 'trainref') setActions(`<button class="btn" data-act="discard">Retake</button><button class="btn primary" data-act="confirmref">Confirm healthy reference</button>`);
@@ -704,15 +741,55 @@ async function actZip() {
   const all = (await DB.leavesOf(S.id)).sort(byCode), enc = new TextEncoder(), files = [];
   files.push({name: 'ratings.csv', data: enc.encode(csvOf(all))}); leafFiles(all, files);
   files.push({name: 'classifier.json', data: enc.encode(JSON.stringify(serClf({id: S.clfRef.id, name: S.clfRef.name, crop: S.crop}, S.clfRef.version, S.clf)))});
-  files.push({name: 'session.json', data: enc.encode(JSON.stringify({name: S.name, crop: S.crop, rater: S.rater, created: S.created, app_version: APP_VERSION, engine: ENGINE, classifier: S.clfRef, analysis_max_side_px: MAXSIDE, mask_legend: LEGEND, features: FEATNAMES}, null, 1))});
+  files.push({name: 'session.json', data: enc.encode(JSON.stringify({id: S.id, name: S.name, crop: S.crop, rater: S.rater, created: S.created, keep: S.keep, lastCode: S.lastCode, counters: S.counters, app_version: APP_VERSION, engine: ENGINE, classifier: S.clfRef, analysis_max_side_px: MAXSIDE, mask_legend: LEGEND, features: FEATNAMES, leaves: all.map(leafMeta)}, null, 1))});
   const blob = makeZip(files); idle(); await saveFile(stem(S.name) + '.zip', blob);
 }
 async function actClfZip() {
   busy('Building ZIP…', .3); await tick();
   const all = (await DB.leavesOf(C.id)).sort(byCode), enc = new TextEncoder(), files = []; leafFiles(all, files);
   files.push({name: 'classifier.json', data: enc.encode(JSON.stringify(serClf(C, C.version, C.clf)))});
-  files.push({name: 'classifier-info.json', data: enc.encode(JSON.stringify({name: C.name, crop: C.crop, created: C.created, version: C.version, locked: C.locked, app_version: APP_VERSION, engine: ENGINE, training_sample_counts: classCounts(C.samples), reference_leaves: C.refLeaves, diseased_leaves: C.calibLeaves, mask_legend: LEGEND, features: FEATNAMES}, null, 1))});
+  files.push({name: 'classifier-info.json', data: enc.encode(JSON.stringify({id: C.id, name: C.name, crop: C.crop, created: C.created, version: C.version, locked: C.locked, reusedFrom: C.reusedFrom || null, app_version: APP_VERSION, engine: ENGINE, training_sample_counts: classCounts(C.samples), reference_leaves: C.refLeaves, diseased_leaves: C.calibLeaves, mask_legend: LEGEND, features: FEATNAMES, leaves: all.map(leafMeta)}, null, 1))});
+  files.push({name: 'samples/X.f32', data: new Uint8Array(C.samples.X.buffer.slice(0))}, {name: 'samples/y.u8', data: C.samples.y}, {name: 'samples/pending-X.f32', data: new Uint8Array(C.pending.X.buffer.slice(0))}, {name: 'samples/pending-y.u8', data: C.pending.y});
   const blob = makeZip(files); idle(); await saveFile(stem(C.name) + '-classifier.zip', blob);
+}
+
+const leafMeta = l => ({id: l.id, kind: l.kind, code: l.code, no: l.no, imageId: l.imageId, time: l.time, clfVersion: l.clfVersion, clfId: l.clfId, w: l.w, h: l.h, counts: l.counts, autoCounts: l.autoCounts, corrected: l.corrected, notes: l.notes || '', flags: l.flags || [], origName: l.orig ? l.orig.name : null, origType: l.orig ? l.orig.type : null});
+function deserClf(j) { if (!j || !j.trees) return null; return {engine: j.engine || ENGINE, F: j.F || F, trees: j.trees.map(t => ({f: Int8Array.from(t.f), t: Float32Array.from(t.t), l: Int32Array.from(t.l), r: Int32Array.from(t.r), p: Float32Array.from(t.p)})), trainedAt: j.trainedAt, counts: j.counts}; }
+async function rebuildLeaves(z, sid, metas) {
+  const recs = [];
+  for (const m of metas) {
+    const st = m.imageId, mask = z['masks/' + st + '.png'], img = z['images/' + st + '.jpg']; if (!mask) continue;
+    const origKey = Object.keys(z).find(k => k.startsWith('originals/' + st + '.'));
+    const rec = {...m, sid, mask: mask.buffer.slice(mask.byteOffset, mask.byteOffset + mask.byteLength), img: img ? img.buffer.slice(img.byteOffset, img.byteOffset + img.byteLength) : null, orig: origKey ? {buf: z[origKey].buffer.slice(z[origKey].byteOffset, z[origKey].byteOffset + z[origKey].byteLength), name: m.origName || origKey.slice(10), type: m.origType || 'image/jpeg'} : null};
+    delete rec.origName; delete rec.origType; rec.pct = pcts(rec.counts);
+    const c = mkCanvas(m.w, m.h), g = c.getContext('2d'); if (rec.img) g.drawImage(await decode(new Blob([rec.img], {type: 'image/jpeg'})), 0, 0, m.w, m.h); else { g.fillStyle = '#0B0F0D'; g.fillRect(0, 0, m.w, m.h); }
+    const mb = await decode(new Blob([rec.mask], {type: 'image/png'})), mc = mkCanvas(m.w, m.h), mg = mc.getContext('2d'); mg.drawImage(mb, 0, 0); const md = mg.getImageData(0, 0, m.w, m.h).data, labels = new Uint8Array(m.w * m.h);
+    for (let i = 0; i < labels.length; i++) { const r = md[i * 4], gg = md[i * 4 + 1]; labels[i] = (r < 60 && gg < 60) ? 0 : (r < 100 ? 1 : (gg > 120 ? 2 : 3)); }
+    rec.thumb = thumbOf({w: m.w, h: m.h, base: c, labels}); recs.push(rec);
+  }
+  return recs;
+}
+async function importZip(file) {
+  busy('Reading ZIP…', .2); await tick();
+  try {
+    const z = await readZip(await file.arrayBuffer()), info = zJson(z, 'classifier-info.json'), sess = zJson(z, 'session.json');
+    if (info) {
+      if (!info.id) throw new Error('This classifier ZIP predates import support; export it again from the device it lives on.');
+      const X = z['samples/X.f32'], y = z['samples/y.u8'], pX = z['samples/pending-X.f32'], py = z['samples/pending-y.u8'];
+      const rec = {id: info.id, name: info.name, crop: info.crop, created: info.created, version: info.version, locked: info.locked, reusedFrom: info.reusedFrom || undefined, clf: deserClf(zJson(z, 'classifier.json')), samples: X ? {X: new Float32Array(X.buffer.slice(X.byteOffset, X.byteOffset + X.byteLength)), y: new Uint8Array(y)} : emptySamples(), pending: pX ? {X: new Float32Array(pX.buffer.slice(pX.byteOffset, pX.byteOffset + pX.byteLength)), y: new Uint8Array(py)} : emptySamples(), refLeaves: info.reference_leaves || 0, calibLeaves: info.diseased_leaves || 0, app: APP_VERSION};
+      busy('Restoring reference leaves…', .6); await tick();
+      const existing = await DB.get('clfs', rec.id); if (existing) for (const l of await DB.leavesOf(rec.id)) await DB.del('leaves', l.id);
+      for (const l of await rebuildLeaves(z, rec.id, info.leaves || [])) await DB.put('leaves', l);
+      await DB.put('clfs', rec); idle(); toast(`${existing ? 'Updated' : 'Imported'} classifier “${rec.name}”.`); viewHome('train');
+    } else if (sess) {
+      if (!sess.id) throw new Error('This session ZIP predates import support; export it again from the device it lives on.');
+      const rec = {id: sess.id, name: sess.name, crop: sess.crop, rater: sess.rater, created: sess.created, keep: sess.keep, lastCode: sess.lastCode || '', counters: sess.counters || {}, app: APP_VERSION, clfRef: sess.classifier, clf: deserClf(zJson(z, 'classifier.json'))};
+      busy('Restoring leaves…', .6); await tick();
+      const existing = await DB.get('sessions', rec.id); if (existing) for (const l of await DB.leavesOf(rec.id)) await DB.del('leaves', l.id);
+      for (const l of await rebuildLeaves(z, rec.id, sess.leaves || [])) await DB.put('leaves', l);
+      await DB.put('sessions', rec); idle(); toast(`${existing ? 'Updated' : 'Imported'} session “${rec.name}”.`); viewHome('rate');
+    } else throw new Error('No Leaf Rater classifier or session found in this ZIP.');
+  } catch (err) { idle(); toast(err.message || 'Import failed.'); }
 }
 
 /* ---------- event wiring ---------- */
@@ -747,11 +824,13 @@ document.addEventListener('click', async e => {
     else if (act === 'delleaf') { if (twoTap('delleaf', b, 'Tap again to delete')) { await DB.del('leaves', E.rec.id); toast('Rating deleted.'); viewSession(); } }
     else if (act === 'delsess') { if (twoTap('delsess', b, 'Tap again to delete everything in this session')) { for (const l of await DB.leavesOf(S.id)) await DB.del('leaves', l.id); await DB.del('sessions', S.id); viewHome('rate'); } }
     else if (act === 'delclf') { if (twoTap('delclf', b, 'Tap again to delete this classifier')) { for (const l of await DB.leavesOf(C.id)) await DB.del('leaves', l.id); await DB.del('clfs', C.id); toast('Deleted. Sessions made with it keep their own copy.'); viewHome('train'); } }
+    else if (act === 'import') { const inp = $('#zipInput'); inp.value = ''; inp.click(); }
     else if (act === 'csv') await actCsv();
     else if (act === 'zip') await actZip();
   } catch (err) { idle(); console.error(err); toast('Something went wrong: ' + (err && err.message || err)); }
 });
 for (const id of ['#camInput', '#libInput']) $(id).addEventListener('change', e => { const f = e.target.files && e.target.files[0]; if (!f) return; if (pendingKind === 'ref') openImage(f, 'ref'); else openImage(f, pendingKind); });
+$('#zipInput').addEventListener('change', e => { const f = e.target.files && e.target.files[0]; if (f) importZip(f); });
 $('#batchInput').addEventListener('change', e => { if (e.target.files && e.target.files.length && S) runBatch(e.target.files); });
 
 DB.open().then(migrate).then(() => viewHome('rate'));

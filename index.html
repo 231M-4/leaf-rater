@@ -125,9 +125,9 @@ td.num,th.num{text-align:right;font-family:var(--mono);font-variant-numeric:tabu
 <script>
 (() => {
 'use strict';
-const APP_VERSION = '0.4.1';
+const APP_VERSION = '0.5.0';
 const ENGINE = 'rf-pixel-16f';
-const MAXSIDE = 768, F = 16;
+const MAXSIDE = 1400, MAXPX = 600000, F = 16;
 const CLS = [null, {name:'Healthy',rgb:[0,166,81],ov:[40,140,255],css:'var(--healthy)'}, {name:'Chlorotic',rgb:[255,212,0],ov:[200,60,255],css:'var(--chlor)'}, {name:'Necrotic',rgb:[215,38,61],ov:[255,40,70],css:'var(--necr)'}];
 const CROPS = ['Soybean','Corn','Wheat','Potato','Tomato','Grape','Apple','Bean','Cucurbit','Other'];
 const $ = s => document.querySelector(s);
@@ -490,7 +490,7 @@ async function viewNew() {
   $('#view').innerHTML = `<section class="panel">
     <label class="field">Classifier<select id="ns-clf">${clfs.map(c => `<option value="${c.id}">${esc(c.name)} · ${esc(c.crop)} · v${c.version}</option>`).join('')}</select></label>
     <div class="row"><label class="field">Session name<input type="text" id="ns-name" value="Ratings ${today}"></label><label class="field">Rater (optional)<input type="text" id="ns-rater" placeholder="Initials"></label></div>
-    <label class="check"><input type="checkbox" id="ns-keep" checked><span><b>Keep a working copy of each image</b> (${MAXSIDE} px, about 150 KB). Needed to re-open a rating with its photo and to export image and mask pairs for model training. Masks and numbers are always kept.</span></label>
+    <label class="check"><input type="checkbox" id="ns-keep" checked><span><b>Keep a working copy of each image</b> (about 0.6 megapixels, 150–250 KB). Needed to re-open a rating with its photo and to export image and mask pairs for model training. Masks and numbers are always kept.</span></label>
     <button class="btn primary" data-act="create">Create session</button></section>`;
 }
 async function createSession() {
@@ -516,7 +516,7 @@ async function viewSession() {
         <label class="field">Treatment or condition code<input class="code" type="text" id="code" value="${esc(code)}" placeholder="e.g. T3-R2" autocapitalize="characters" autocomplete="off"></label>
         <p class="muted" id="nextid">${code ? 'Next image: <b style="font-family:var(--mono)">' + esc(code) + '-' + pad3(next) + '</b>' : 'Enter a code; images are numbered within each code.'}</p>
         <div class="row"><button class="btn primary" data-act="cam" data-kind="rate" ${S.clfRef ? '' : 'disabled'}>Photograph leaf</button><button class="btn" data-act="lib" data-kind="rate" ${S.clfRef ? '' : 'disabled'}>Choose one photo</button><button class="btn" data-act="batch" ${S.clfRef ? '' : 'disabled'}>Import a batch</button></div>
-        <span class="muted" style="font-size:13px">A batch is rated automatically under the code above, in file-name order. Open any leaf afterwards to check or correct it.</span>
+        <span class="muted" style="font-size:13px">A batch is rated automatically under the code above, in file-name order. Open any leaf afterwards to check or correct it. Long leaves such as corn or wheat: shoot them with your camera's <b>Pano</b> mode along the leaf, then use “Choose one photo”; wide images are turned upright automatically.</span>
         <button class="btn quiet" data-act="synth" data-kind="rate" style="align-self:flex-start" ${S.clfRef ? '' : 'disabled'}>No specimen at hand? Load a synthetic diseased leaf</button></div></div>
     </div></section>`;
   if (leaves.length) {
@@ -535,8 +535,8 @@ async function viewSession() {
 /* ---------- analysis (no UI) ---------- */
 async function analyze(blob, clf, quiet) {
   const say = quiet ? () => {} : busy;
-  const bmp = await decode(blob), sc = Math.min(1, MAXSIDE / Math.max(bmp.width, bmp.height)), w = Math.max(1, Math.round(bmp.width * sc)), h = Math.max(1, Math.round(bmp.height * sc));
-  const base = mkCanvas(w, h), g = base.getContext('2d', {willReadFrequently: true}); g.drawImage(bmp, 0, 0, w, h); if (bmp.close) bmp.close();
+  const bmp = await decode(blob), rot = bmp.width > bmp.height * 1.6, sc = Math.min(1, MAXSIDE / Math.max(bmp.width, bmp.height), Math.sqrt(MAXPX / (bmp.width * bmp.height))), sw = Math.max(1, Math.round(bmp.width * sc)), sh = Math.max(1, Math.round(bmp.height * sc)), w = rot ? sh : sw, h = rot ? sw : sh;
+  const base = mkCanvas(w, h), g = base.getContext('2d', {willReadFrequently: true}); if (rot) { g.translate(w, 0); g.rotate(Math.PI / 2); } g.drawImage(bmp, 0, 0, sw, sh); g.setTransform(1, 0, 0, 1, 0, 0); if (bmp.close) bmp.close();
   say('Measuring colour and texture…', .25); await tick();
   const feat = computeFeatures(g.getImageData(0, 0, w, h).data, w, h);
   say('Finding the leaf…', .5); await tick();
@@ -566,7 +566,7 @@ async function openImage(source, kind) {
     busy('Reading image…', .05); await tick();
     let blob = source; if (source instanceof HTMLCanvasElement) blob = await toBlob(source, 'image/jpeg', .92);
     const A = await analyze(blob, kind === 'trainref' ? null : (mode === 'train' ? C.clf : S.clf));
-    E = Object.assign(A, {mode, kind, train: kind === 'calib' ? new Uint8Array(A.w * A.h) : null, tool: kind === 'trainref' ? 'leaf' : (kind === 'calib' ? 'c2' : 'pan'), size: 10, zoom: 1, undo: [], orig: blob, origName: source.name || 'image.jpg', corrected: false, rec: null, auto: countOf(A.labels), notes: '', keepOrig: false, corrPix: [[], [], []]});
+    E = Object.assign(A, {mode, kind, train: kind === 'calib' ? new Uint8Array(A.w * A.h) : null, tool: kind === 'trainref' ? 'leaf' : 'c2', size: 10, zoom: 1, undo: [], orig: blob, origName: source.name || 'image.jpg', corrected: false, rec: null, auto: countOf(A.labels), notes: '', keepOrig: false, corrPix: [[], [], []]});
     idle(); viewEditor();
   } catch (err) { idle(); toast(err && err.message ? err.message : 'The image could not be processed.'); }
 }
@@ -578,7 +578,7 @@ async function reopenLeaf(id) {
   const mb = await decode(new Blob([L.mask], {type: 'image/png'})), mc = mkCanvas(w, h), mg = mc.getContext('2d'); mg.drawImage(mb, 0, 0); const md = mg.getImageData(0, 0, w, h).data;
   const labels = new Uint8Array(w * h), leaf = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) { const r = md[i * 4], gg = md[i * 4 + 1]; const c = (r < 60 && gg < 60) ? 0 : (r < 100 ? 1 : (gg > 120 ? 2 : 3)); labels[i] = c; leaf[i] = c ? 1 : 0; }
-  E = {mode: 'rate', kind: L.kind === 'reference' ? 'ref' : 'rate', w, h, base, feat, leaf, labels, train: null, tool: 'pan', size: 10, zoom: 1, undo: [], warn: (L.flags || []).concat(L.img ? [] : ['The photo was not kept for this leaf, so only the mask is shown.']), orig: null, corrected: L.corrected, auto: L.autoCounts, notes: L.notes || '', keepOrig: !!L.orig, rec: L, noImg: !L.img, corrPix: [[], [], []]};
+  E = {mode: 'rate', kind: L.kind === 'reference' ? 'ref' : 'rate', w, h, base, feat, leaf, labels, train: null, tool: 'c2', size: 10, zoom: 1, undo: [], warn: (L.flags || []).concat(L.img ? [] : ['The photo was not kept for this leaf, so only the mask is shown.']), orig: null, corrected: L.corrected, auto: L.autoCounts, notes: L.notes || '', keepOrig: !!L.orig, rec: L, noImg: !L.img, corrPix: [[], [], []]};
   idle(); viewEditor();
 }
 
@@ -601,13 +601,13 @@ function viewEditor() {
   setTop(ttl, train ? (k === 'trainref' ? 'healthy' : (C.clf ? 'draft trained' : 'untrained')) : 'clf v' + (E.rec ? E.rec.clfVersion : S.clfRef.version), () => train ? viewClf() : viewSession());
   const tools = [];
   if (k !== 'trainref') tools.push(['c1', 'Healthy', CLS[1].css], ['c2', 'Chlorotic', CLS[2].css], ['c3', 'Necrotic', CLS[3].css]);
-  tools.push(['leaf', 'Leaf +', null], ['bg', 'Background', null]); if (k === 'calib') tools.push(['erase', 'Erase stroke', null]); tools.push(['pickbg', 'Tap background', null], ['keep', 'Keep tapped part', null], ['pan', 'Move', null]);
-  const hint = k === 'trainref' ? 'The white outline and blue tint show what counts as leaf; everything else is dimmed. Paint with <b>Leaf +</b> to add missed parts and <b>Background</b> to remove anything that is not leaf. If the wrong thing is outlined, <b>Tap background</b> on the paper, then <b>Keep tapped part</b> on the leaf. Slide Tint to 0 to see the bare photo.' : k === 'calib' ? 'Paint short strokes on clear examples of each tissue type, then press <b>Train</b>. Strokes are teaching labels; the translucent tint shows what the classifier predicts.' : 'Check the tint against the photo. Paint to correct any tissue the classifier got wrong; corrections change this rating only and are collected for the next classifier version.';
+  tools.push(['leaf', 'Leaf +', null], ['bg', 'Background', null]); if (k === 'calib') tools.push(['erase', 'Erase stroke', null]); tools.push(['pickbg', 'Tap background', null], ['keep', 'Keep tapped part', null]);
+  const hint = (k === 'trainref' ? 'The white outline and blue tint show what counts as leaf; everything else is dimmed. Paint with <b>Leaf +</b> to add missed parts and <b>Background</b> to remove anything that is not leaf. If the wrong thing is outlined, <b>Tap background</b> on the paper, then <b>Keep tapped part</b> on the leaf. Slide Tint to 0 to see the bare photo.' : k === 'calib' ? 'Paint short strokes on clear examples of each tissue type, then press <b>Train</b>. Strokes are teaching labels; the translucent tint shows what the classifier predicts.' : 'Check the tint against the photo. Paint to correct any tissue the classifier got wrong; corrections change this rating only and are collected for the next classifier version.') + ' One finger paints; two fingers move and zoom.';
   $('#view').innerHTML = `
     ${E.warn.map(w => `<div class="note">${esc(w)}</div>`).join('')}
     ${k !== 'trainref' ? `<div class="stats" id="stats"></div>` : ''}
     <div class="stageout"><div class="stage" id="stage"><div class="wrap" id="wrap"><canvas id="cvBase"></canvas><canvas id="cvOv" class="ov"></canvas></div></div>
-      <div class="float"><button type="button" data-f="zin" aria-label="Zoom in">+</button><button type="button" data-f="zout" aria-label="Zoom out">−</button><label class="fslider" aria-label="Tint"><input type="range" id="opac" min="0" max="100" value="70">tint</label><button type="button" id="peek" aria-label="Hold to hide tint" title="Hold to see the bare photo">👁</button><button type="button" data-act="undo" aria-label="Undo">↶</button></div></div>
+      <div class="float"><label class="fslider" aria-label="Tint"><input type="range" id="opac" min="0" max="100" value="70">tint</label><button type="button" id="peek" aria-label="Hold to hide tint" title="Hold to see the bare photo">👁</button><button type="button" data-act="undo" aria-label="Undo">↶</button></div></div>
     <p class="muted" style="font-size:13.5px">${hint}</p>
     <div class="tools" role="toolbar" aria-label="Brushes">${tools.map(t => `<button class="tool" data-tool="${t[0]}" aria-pressed="${E.tool === t[0]}">${t[2] ? `<i class="sw" style="background:${t[2]};margin:0"></i>` : ''}${t[1]}</button>`).join('')}</div>
     <div class="ctrl"><label>Brush size <input type="range" id="size" min="2" max="40" value="${E.size}"></label></div>
@@ -617,20 +617,32 @@ function viewEditor() {
   $('#size').addEventListener('input', e => E.size = +e.target.value);
   $('#opac').addEventListener('input', e => co.style.opacity = E.noImg ? 1 : e.target.value / 100);
   const setZoom = z => { const st = $('#stage'), fx = (st.scrollLeft + st.clientWidth / 2) / st.scrollWidth, fy = (st.scrollTop + st.clientHeight / 2) / st.scrollHeight; E.zoom = Math.min(6, Math.max(1, z)); $('#wrap').style.width = (E.zoom * 100) + '%'; st.scrollLeft = fx * st.scrollWidth - st.clientWidth / 2; st.scrollTop = fy * st.scrollHeight - st.clientHeight / 2; };
-  document.querySelectorAll('[data-f]').forEach(bt => bt.addEventListener('click', () => setZoom(bt.dataset.f === 'zin' ? E.zoom * 1.5 : E.zoom / 1.5)));
   const pk = $('#peek'), peekOn = e => { e.preventDefault(); co.style.opacity = 0; pk.setAttribute('aria-pressed', 'true'); }, peekOff = () => { co.style.opacity = E.noImg ? 1 : $('#opac').value / 100; pk.setAttribute('aria-pressed', 'false'); };
   pk.addEventListener('pointerdown', peekOn); pk.addEventListener('pointerup', peekOff); pk.addEventListener('pointercancel', peekOff); pk.addEventListener('pointerleave', peekOff);
-  let pinch = null; // two-finger pinch zoom on the stage
-  const stg = $('#stage');
-  stg.addEventListener('touchstart', e => { if (e.touches.length === 2) pinch = {d: Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY), z: E.zoom}; }, {passive: true});
-  stg.addEventListener('touchmove', e => { if (pinch && e.touches.length === 2) { e.preventDefault(); const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY); setZoom(pinch.z * d / pinch.d); } }, {passive: false});
-  stg.addEventListener('touchend', () => { pinch = null; }, {passive: true});
   let last = null;
   const pos = e => { const r = co.getBoundingClientRect(); return [(e.clientX - r.left) * E.w / r.width, (e.clientY - r.top) * E.h / r.height]; };
-  co.addEventListener('pointerdown', e => { if (E.tool === 'pan' || (e.pointerType === 'touch' && !e.isPrimary)) return; e.preventDefault(); if (E.tool === 'pickbg' || E.tool === 'keep') { tapTool(pos(e)); return; } co.setPointerCapture(e.pointerId); pushUndo(); last = pos(e); stroke(last, last); });
-  co.addEventListener('pointermove', e => { if (!last || pinch) return; const p = pos(e); stroke(last, p); last = p; });
+  co.addEventListener('pointerdown', e => { if (e.pointerType === 'touch') return; e.preventDefault(); if (E.tool === 'pickbg' || E.tool === 'keep') { tapTool(pos(e)); return; } co.setPointerCapture(e.pointerId); pushUndo(); last = pos(e); stroke(last, last); });
+  co.addEventListener('pointermove', e => { if (!last || e.pointerType === 'touch') return; const p = pos(e); stroke(last, p); last = p; });
   const end = () => { if (!last) return; last = null; updateStats(); };
   co.addEventListener('pointerup', end); co.addEventListener('pointercancel', end);
+  // touch: one finger paints or taps, two fingers move and pinch-zoom; mouse/pen use pointer events
+  const stg = $('#stage'); let gesture = null, tstroke = false;
+  const tpos = t => { const r = co.getBoundingClientRect(); return [(t.clientX - r.left) * E.w / r.width, (t.clientY - r.top) * E.h / r.height]; };
+  const gInfo = ts => { const r = stg.getBoundingClientRect(); return {d: Math.hypot(ts[0].clientX - ts[1].clientX, ts[0].clientY - ts[1].clientY), mx: (ts[0].clientX + ts[1].clientX) / 2 - r.left, my: (ts[0].clientY + ts[1].clientY) / 2 - r.top}; };
+  co.addEventListener('touchstart', e => {
+    e.preventDefault();
+    if (e.touches.length === 1) { const p = tpos(e.touches[0]); if (E.tool === 'pickbg' || E.tool === 'keep') { tapTool(p); return; } pushUndo(); last = p; tstroke = true; stroke(p, p); return; }
+    if (e.touches.length === 2) { if (tstroke) { tstroke = false; last = null; const u = E.undo.pop(); if (u) { E.labels = u.labels; E.leaf = u.leaf; E.train = u.train; E.corrected = u.corrected; paintOverlay(0, 0, E.w, E.h); } }
+      const g = gInfo(e.touches); gesture = {d0: g.d, z0: E.zoom, cx: stg.scrollLeft + g.mx, cy: stg.scrollTop + g.my}; }
+  }, {passive: false});
+  co.addEventListener('touchmove', e => {
+    e.preventDefault();
+    if (gesture && e.touches.length >= 2) { const g = gInfo(e.touches); const z = Math.min(6, Math.max(1, gesture.z0 * g.d / gesture.d0)), k = z / gesture.z0; E.zoom = z; $('#wrap').style.width = (z * 100) + '%'; stg.scrollLeft = gesture.cx * k - g.mx; stg.scrollTop = gesture.cy * k - g.my; return; }
+    if (tstroke && e.touches.length === 1) { const p = tpos(e.touches[0]); stroke(last, p); last = p; }
+  }, {passive: false});
+  const tend = e => { if (e.touches.length < 2) gesture = null; if (e.touches.length === 0 && tstroke) { tstroke = false; last = null; updateStats(); } };
+  co.addEventListener('touchend', tend); co.addEventListener('touchcancel', tend);
+  stg.addEventListener('wheel', e => { if (e.ctrlKey) { e.preventDefault(); setZoom(E.zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15)); } }, {passive: false});
   if (k === 'trainref') setActions(`<button class="btn" data-act="discard">Retake</button><button class="btn primary" data-act="confirmref">Confirm healthy reference</button>`);
   else if (k === 'calib') setActions(`<button class="btn" data-act="train">Train</button><button class="btn primary" data-act="calibdone">Done with this leaf</button>`);
   else setActions(`<button class="btn" data-act="discard">${E.rec ? 'Close' : 'Discard'}</button><button class="btn primary" data-act="saverating">${E.rec ? 'Save changes' : (k === 'ref' ? 'Save control' : 'Save rating')}</button>`);
@@ -652,7 +664,7 @@ async function tapTool(pt) {
   if (E.mode === 'rate') E.corrected = true; idle(); paintOverlay(0, 0, E.w, E.h); updateStats();
   toast(seg.frac < .03 ? 'Almost nothing left; undo and tap a plainer patch of background.' : 'Leaf re-isolated against the tapped background.');
 }
-function setTool(t) { E.tool = t; document.querySelectorAll('.tool[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === t)); const co = $('#cvOv'); if (co) { co.style.touchAction = t === 'pan' ? 'auto' : 'none'; co.style.cursor = t === 'pan' ? 'grab' : (t === 'pickbg' || t === 'keep') ? 'pointer' : 'crosshair'; } }
+function setTool(t) { E.tool = t; document.querySelectorAll('.tool[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === t)); const co = $('#cvOv'); if (co) { co.style.touchAction = 'none'; co.style.cursor = (t === 'pickbg' || t === 'keep') ? 'pointer' : 'crosshair'; } }
 function pushUndo() { E.undo.push({labels: E.labels.slice(), leaf: E.leaf.slice(), train: E.train ? E.train.slice() : null, corrected: E.corrected}); if (E.undo.length > 12) E.undo.shift(); }
 function undo() { const u = E.undo.pop(); if (!u) { toast('Nothing to undo.'); return; } E.labels = u.labels; E.leaf = u.leaf; E.train = u.train; E.corrected = u.corrected; paintOverlay(0, 0, E.w, E.h); updateStats(); }
 function stroke(a, b) {

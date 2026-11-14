@@ -70,13 +70,13 @@ summary { cursor: pointer; font-size: 13px; color: var(--ink2); }
 <body>
 <main>
   <h1>Leaf Rater Grapher</h1>
-  <p class="sub">Load one Leaf Rater CSV per rating date. Get a disease progress curve and the AUDPC for each condition. Everything stays in this browser.</p>
+  <p class="sub">Load one Leaf Rater CSV or session ZIP per rating date. Get a disease progress curve and the AUDPC for each condition. Everything stays in this browser.</p>
 
   <section class="panel">
-    <div class="drop" id="drop" tabindex="0" role="button" aria-label="Add CSV files">
-      <strong>Drop Leaf Rater CSV files here, or click to choose</strong>
+    <div class="drop" id="drop" tabindex="0" role="button" aria-label="Add CSV or ZIP files">
+      <strong>Drop Leaf Rater CSV files or session ZIPs here, or click to choose</strong>
       <span class="muted">One file per time point. Several files from the same day are pooled.</span>
-      <input type="file" id="fileInput" accept=".csv,text/csv" multiple class="hidden">
+      <input type="file" id="fileInput" accept=".csv,.zip,text/csv,application/zip" multiple class="hidden">
     </div>
     <div class="row" style="margin-top:10px">
       <button class="btn link" id="demoBtn">Load example data</button>
@@ -100,6 +100,8 @@ summary { cursor: pointer; font-size: 13px; color: var(--ink2); }
       <label class="field">Error bars<select id="errMode">
         <option value="se">Standard error</option><option value="sd">Standard deviation</option><option value="none">None</option>
       </select></label>
+      <label class="chip" style="border-radius:7px"><input type="checkbox" id="tracked"> Same leaves rated at every date</label>
+      <label class="chip hidden" style="border-radius:7px" id="unitsLbl"><input type="checkbox" id="showUnits"> Show individual curves</label>
       <label class="chip" style="border-radius:7px"><input type="checkbox" id="incRef"> Include control leaf (REF)</label>
       <label class="chip" style="border-radius:7px"><input type="checkbox" id="exFlag"> Exclude flagged leaves</label>
     </div>
@@ -152,7 +154,9 @@ function parseCSV(text) {
 const num = v => { if (v == null || v === '') return NaN; const n = Number(String(v).replace(',', '.')); return isFinite(n) ? n : NaN; };
 
 /* ---------- state ---------- */
-const S = {files: [], vars: new Set(), hidden: new Set(), condCol: null, groupMode: 'full', day0: '', day0Auto: true, err: 'se', incRef: false, exFlag: false, distDay: {}};
+const S = {files: [], vars: new Set(), hidden: new Set(), condCol: null, groupMode: 'full', day0: '', day0Auto: true, err: 'se', incRef: false, exFlag: false, tracked: false, showUnits: false, distDay: {}};
+const keyed = () => S.groupMode === 'split' || S.tracked;
+const unitWord = n => S.tracked ? (n === 1 ? 'leaf' : 'leaves') : S.groupMode === 'split' ? (n === 1 ? 'replicate' : 'replicates') : (n === 1 ? 'leaf' : 'leaves');
 let nextId = 1;
 const VAR_LABEL = {pct_diseased: 'Diseased leaf area (%)', pct_chlorotic: 'Chlorotic leaf area (%)', pct_necrotic: 'Necrotic leaf area (%)', auto_pct_diseased: 'Diseased leaf area before manual correction (%)'};
 const VAR_SKIP = new Set(['leaf_no', 'analysis_width_px', 'analysis_height_px', 'app_version', 'classifier_id', 'engine', 'session', 'rater', 'image_id', 'notes', 'flags']);
@@ -165,9 +169,30 @@ function addCSV(name, text, lastModified) {
   const d = dates.length ? new Date(dates[dates.length >> 1]) : new Date(lastModified || Date.now());
   S.files.push({id: nextId++, name, headers: p.headers, rows: p.rows, date: isoDay(d), dateFromData: dates.length > 0, session: p.rows[0].session || ''});
 }
+async function readZip(f) {
+  const buf = new Uint8Array(await f.arrayBuffer()), dv = new DataView(buf.buffer), dec = new TextDecoder();
+  let e = -1; for (let i = buf.length - 22; i >= Math.max(0, buf.length - 66000); i--) if (dv.getUint32(i, true) === 0x06054b50) { e = i; break; }
+  if (e < 0) throw new Error('not a ZIP file');
+  const n = dv.getUint16(e + 10, true); let p = dv.getUint32(e + 16, true); const found = [];
+  for (let k = 0; k < n && dv.getUint32(p, true) === 0x02014b50; k++) {
+    const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
+    const name = dec.decode(buf.subarray(p + 46, p + 46 + nl)); p += 46 + nl + xl + cl;
+    if (!/\.csv$/i.test(name) || /(^|\/)(__MACOSX\/|\._)/.test(name)) continue;
+    const start = off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true); let data = buf.subarray(start, start + csize);
+    if (method === 8) { if (!window.DecompressionStream) throw new Error('compressed ZIP cannot be read in this browser'); data = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()); }
+    else if (method !== 0) throw new Error('unsupported ZIP compression');
+    found.push({name, text: dec.decode(data)});
+  }
+  const pick = found.filter(x => /(^|\/)ratings\.csv$/i.test(x.name)); const use = pick.length ? pick : found;
+  if (!use.length) throw new Error('no CSV inside');
+  for (const x of use) addCSV(f.name + (use.length > 1 ? ' › ' + x.name : ''), x.text, f.lastModified);
+}
 async function addFiles(list) {
   const had = S.files.length;
-  for (const f of list) addCSV(f.name, await f.text(), f.lastModified);
+  for (const f of list) {
+    if (/\.zip$/i.test(f.name) || /zip/.test(f.type)) { try { await readZip(f); } catch (e) { toast(f.name + ': ' + e.message); } }
+    else addCSV(f.name, await f.text(), f.lastModified);
+  }
   if (!had && S.files.length) initDefaults();
   refresh();
 }
@@ -203,12 +228,14 @@ function observations() {
     if (!S.incRef && raw.toUpperCase() === 'REF') continue;
     if (S.exFlag && r.flags) continue;
     const {cond, rep} = splitCode(raw);
-    obs.push({date: f.date, cond, rep, r});
+    const leaf = r.leaf_no || r.image_id || '';
+    const unit = S.tracked ? (rep ? rep + ' · leaf ' + leaf : 'leaf ' + leaf) : rep;
+    obs.push({date: f.date, cond, rep: unit, r});
   }
   return obs;
 }
 function analyse(v, obs, dates, day0) {
-  const split = S.groupMode === 'split';
+  const split = keyed();
   const byCond = new Map();
   for (const o of obs) {
     const x = num(o.r[v]); if (isNaN(x)) continue;
@@ -242,7 +269,7 @@ function analyse(v, obs, dates, day0) {
       }
       if (audpc) { const span = pts[pts.length - 1].day - pts[0].day; audpc.perDay = span > 0 ? audpc.mean / span : null; }
     }
-    res.push({cond, pts, audpc});
+    res.push({cond, pts, audpc, series: split ? repSeries : null});
   }
   return res.sort((a, b) => natCmp(a.cond, b.cond));
 }
@@ -302,6 +329,8 @@ function drawTime(el, v, res, dates, day0) {
   const days = dates.map(d => dayNum(d) - day0);
   let ymax = 0, ymin = 0;
   for (const r of res) for (const p of r.pts) { const e = errOf(p) || 0; ymax = Math.max(ymax, p.mean + e); ymin = Math.min(ymin, p.mean - e); }
+  const showU = S.showUnits && keyed();
+  if (showU) for (const r of res) for (const P of r.series.values()) for (const q of P) { ymax = Math.max(ymax, q.y); ymin = Math.min(ymin, q.y); }
   const yt = niceTicks(ymin, ymax || 1), y0 = yt[0], y1 = yt[yt.length - 1];
   const span = days[days.length - 1] - days[0] || 1, pad = span * 0.04;
   const X = d => m.l + (d - days[0] + pad) / (span + 2 * pad) * pw, Y = y => m.t + ph - (y - y0) / (y1 - y0) * ph;
@@ -312,6 +341,7 @@ function drawTime(el, v, res, dates, day0) {
   g += txt(m.l + pw / 2, H - 8, 'Days after ' + prettyDay(S.day0), {anchor: 'middle'});
   g += txt(14, m.t + ph / 2, varLabel(v), {anchor: 'middle', rot: -90});
   const cap = 4;
+  if (showU) for (const r of res) for (const P of r.series.values()) g += P.length > 1 ? `<path d="${P.map((q, i) => (i ? 'L' : 'M') + X(q.day) + ',' + Y(q.y)).join('')}" stroke="${colorOf(r.cond)}" stroke-width="1" stroke-opacity="0.4" fill="none"/>` : `<circle cx="${X(P[0].day)}" cy="${Y(P[0].y)}" r="1.5" fill="${colorOf(r.cond)}" fill-opacity="0.5"/>`;
   for (const r of res) {
     const c = colorOf(r.cond), e = ENC.get(r.cond);
     for (const p of r.pts) { const er = errOf(p); if (er) g += `<path d="M${X(p.day)},${Y(p.mean - er)}V${Y(p.mean + er)}M${X(p.day) - cap},${Y(p.mean - er)}h${cap * 2}M${X(p.day) - cap},${Y(p.mean + er)}h${cap * 2}" stroke="${c}" stroke-width="1.25" fill="none"/>`; }
@@ -400,14 +430,14 @@ function pngBlob(chartEl) {
 const csvQ = v => { v = String(v ?? ''); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
 const toCSV = rows => rows.map(r => r.map(csvQ).join(',')).join('\n') + '\n';
 function summaryRows(A) {
-  const unit = S.groupMode === 'split' ? 'replicates' : 'leaves';
+  const unit = unitWord(2);
   const rows = [['variable', 'condition', 'date', 'day', 'n_' + unit, 'n_leaves', 'mean', 'sd', 'se']];
   for (const {v, res} of A) for (const r of res) for (const p of r.pts) rows.push([v, r.cond, p.date, p.day, p.n, p.leaves, fmt(p.mean, 3), fmt(p.sd, 3), fmt(p.se, 3)]);
   return rows;
 }
 function audpcRows(A) {
-  const rows = [['variable', 'condition', 'audpc_mean', 'sd', 'se', 'n_replicates', 'audpc_per_day', 'first_day', 'last_day', 'time_points', 'missing_time_points', 'replicate_values']];
-  for (const {v, res} of A) for (const r of res) if (r.audpc) { const a = r.audpc; rows.push([v, r.cond, fmt(a.mean, 3), fmt(a.sd, 3), fmt(a.se, 3), a.reps ? a.n : '', fmt(a.perDay, 3), r.pts[0].day, r.pts[r.pts.length - 1].day, r.pts.length, a.incomplete ? 'yes' : 'no', a.reps ? a.reps.map((k, i) => k + '=' + fmt(a.vals[i], 2)).join('; ') : '']); }
+  const rows = [['variable', 'condition', 'audpc_mean', 'sd', 'se', 'n_units', 'audpc_per_day', 'first_day', 'last_day', 'time_points', 'missing_time_points', 'unit', 'unit_values']];
+  for (const {v, res} of A) for (const r of res) if (r.audpc) { const a = r.audpc; rows.push([v, r.cond, fmt(a.mean, 3), fmt(a.sd, 3), fmt(a.se, 3), a.reps ? a.n : '', fmt(a.perDay, 3), r.pts[0].day, r.pts[r.pts.length - 1].day, r.pts.length, a.incomplete ? 'yes' : 'no', a.reps ? unitWord(1) : 'condition mean', a.reps ? a.reps.map((k, i) => k + '=' + fmt(a.vals[i], 2)).join('; ') : '']); }
   return rows;
 }
 async function copyText(t) { try { await navigator.clipboard.writeText(t); toast('Copied. Paste into a spreadsheet.'); } catch (e) { toast('Copy was blocked by the browser.'); } }
@@ -443,11 +473,15 @@ function refresh() {
   const allConds = [...new Set(obs.map(o => o.cond))].sort(natCmp);
   encode(allConds);
   $('#condChips').innerHTML = allConds.map(c => `<label class="chip ${S.hidden.has(c) ? 'off' : ''}"><input type="checkbox" data-cond="${esc(c)}" ${S.hidden.has(c) ? '' : 'checked'}><span class="sw" style="background:${colorOf(c)}"></span>${esc(c)}</label>`).join('');
-  const split = S.groupMode === 'split';
-  const nrep = split ? new Set(obs.map(o => o.cond + '\u0000' + o.rep)).size : 0;
-  $('#unitNote').innerHTML = split
-    ? `Replicates are the unit: leaves are averaged within each replicate, then n, ${errName() || 'spread'} and AUDPC are calculated across replicates (${nrep} treatment × replicate units found).`
-    : `Leaves are the unit: n and ${errName() || 'spread'} are calculated across leaves. AUDPC is calculated on the condition means, so it has no error bar. If your codes carry a replicate (T3-R2), switch “Group codes by” to get AUDPC per replicate.`;
+  const split = keyed();
+  $('#tracked').checked = S.tracked; $('#showUnits').checked = S.showUnits; $('#unitsLbl').classList.toggle('hidden', !split);
+  const um = new Map(); for (const o of obs) { const k = o.cond + '\u0000' + o.rep; if (!um.has(k)) um.set(k, new Set()); um.get(k).add(o.date); }
+  const nU = um.size, nFull = [...um.values()].filter(x => x.size === dates.length).length;
+  $('#unitNote').innerHTML = S.tracked
+    ? `Leaves are tracked: a leaf is matched across dates by its treatment code and leaf number, and AUDPC is calculated for each leaf, then averaged per condition. ${dates.length > 1 ? `${nFull} of ${nU} leaves were found at every date. ` : ''}Leaf numbers follow the order of rating within a code, so rate the leaves of a code in the same order at every date.${H.includes('leaf_no') ? '' : ' <b>No leaf_no column found, so leaves cannot be matched.</b>'}`
+    : split
+    ? `Replicates are the unit: leaves are averaged within each replicate, then n, ${errName() || 'spread'} and AUDPC are calculated across replicates (${nU} treatment × replicate units found).`
+    : `Leaves are the unit: n and ${errName() || 'spread'} are calculated across leaves. AUDPC is calculated on the condition means, so it has no error bar. If the same leaves are rated at every date, tick “Same leaves rated at every date”; if your codes carry a replicate (T3-R2), switch “Group codes by”. Either gives AUDPC with an error bar.`;
   const shown = obs.filter(o => !S.hidden.has(o.cond));
   const A = [...S.vars].sort((a, b) => Ns.indexOf(a) - Ns.indexOf(b)).map(v => ({v, res: analyse(v, shown, dates, day0)}));
   LAST = {A, dates, day0};
@@ -462,12 +496,12 @@ function refresh() {
     if (nc > 8) html += `<div class="note">${nc} conditions are shown. Colours repeat after eight; marker shape and line dash keep them apart, but the chart reads better with fewer conditions switched on.</div>`;
     if (multi) {
       const inc = res.some(r => r.audpc && r.audpc.incomplete);
-      html += `<div class="grid2">${chartBox('Disease progress', `Mean${errName() ? ' ± ' + errName() : ''} per condition at each rating date`, 'tc' + i)}${chartBox('AUDPC', `Area under the curve, ${unit}${split && errName() ? ', mean ± ' + errName() + ' of replicates' : ''}`, 'au' + i)}</div>`;
-      if (inc) html += `<div class="note">Some conditions${split ? ' or replicates' : ''} were not rated at every time point. Their AUDPC covers a shorter period and is not directly comparable; see the table.</div>`;
+      html += `<div class="grid2">${chartBox('Disease progress', `Mean${errName() ? ' ± ' + errName() : ''} per condition at each rating date`, 'tc' + i)}${chartBox('AUDPC', `Area under the curve, ${unit}${split && errName() ? ', mean ± ' + errName() + ' of ' + unitWord(2) : ''}`, 'au' + i)}</div>`;
+      if (inc) html += `<div class="note">Some conditions${split ? ' or ' + unitWord(2) : ''} were not rated at every time point. Their AUDPC covers a shorter period and is not directly comparable; see the table.</div>`;
     } else html += `<div class="note">One time point loaded. Add CSV files from other rating dates to get the disease progress curve and AUDPC.</div>`;
     if (!(v in S.distDay) || !dates.includes(S.distDay[v])) S.distDay[v] = dates[dates.length - 1];
     const sel = multi ? `<select data-dist="${esc(v)}">${dates.map(d => `<option value="${d}" ${d === S.distDay[v] ? 'selected' : ''}>Day ${dayNum(d) - day0} · ${esc(prettyDay(d))}</option>`).join('')}</select>` : '';
-    html += `<div style="margin-top:14px">${chartBox('Single time point', `Bar = mean${errName() ? ' ± ' + errName() : ''}; dots = individual ${split ? 'replicates' : 'leaves'}`, 'di' + i, sel)}</div>`;
+    html += `<div style="margin-top:14px">${chartBox('Single time point', `Bar = mean${errName() ? ' ± ' + errName() : ''}; dots = individual ${unitWord(2)}`, 'di' + i, sel)}</div>`;
     html += `<details><summary>Table</summary><div class="tablewrap" style="margin-top:8px">${tableHTML(v, res, dates, day0, multi, unit)}</div></details></section>`;
   });
   html += `<section class="panel"><h2>Export</h2><div class="row"><button class="btn" data-exp="sum">Summary CSV</button>${multi ? '<button class="btn" data-exp="audpc">AUDPC CSV</button>' : ''}<button class="btn" data-exp="copysum">Copy summary</button>${multi ? '<button class="btn" data-exp="copyaudpc">Copy AUDPC</button>' : ''}</div>
@@ -476,12 +510,12 @@ function refresh() {
   A.forEach(({v, res}, i) => drawPanel(i, v, res, dates, day0, multi));
 }
 function drawPanel(i, v, res, dates, day0, multi) {
-  const split = S.groupMode === 'split', unit = isPct(v) ? '%·days' : 'units·days';
+  const split = S.groupMode === 'split' && !S.tracked, unit = isPct(v) ? '%·days' : 'units·days';
   if (multi) {
     drawTime($('#tc' + i), v, res, dates, day0);
     const items = res.filter(r => r.audpc).map(r => { const a = r.audpc, er = S.err === 'se' ? a.se : S.err === 'sd' ? a.sd : null;
       return {cond: r.cond, value: a.mean, err: er, dots: a.reps && a.n > 1 ? a.vals.map(y => ({y})) : [],
-        tipHtml: `<b>${esc(r.cond)}</b><div>AUDPC ${fmt(a.mean)} ${unit}${er != null ? ' ± ' + fmt(er) + ' ' + errName() : ''}</div>${a.reps ? `<div>${a.n} replicate${a.n > 1 ? 's' : ''}: ${a.reps.map((k, j) => esc(k) + ' ' + fmt(a.vals[j])).join(', ')}</div>` : '<div>From condition means</div>'}<div>Day ${r.pts[0].day} to ${r.pts[r.pts.length - 1].day}${a.perDay != null ? ' · ' + fmt(a.perDay) + ' per day' : ''}</div>${a.incomplete ? '<div>Not rated at every time point</div>' : ''}`}; });
+        tipHtml: `<b>${esc(r.cond)}</b><div>AUDPC ${fmt(a.mean)} ${unit}${er != null ? ' ± ' + fmt(er) + ' ' + errName() : ''}</div>${a.reps ? `<div style="white-space:normal">${a.n} ${unitWord(a.n)}${a.n <= 12 ? ': ' + a.reps.map((k, j) => esc(k) + ' ' + fmt(a.vals[j])).join(', ') : ''}</div>` : '<div>From condition means</div>'}<div>Day ${r.pts[0].day} to ${r.pts[r.pts.length - 1].day}${a.perDay != null ? ' · ' + fmt(a.perDay) + ' per day' : ''}</div>${a.incomplete ? '<div>Not rated at every time point</div>' : ''}`}; });
     drawBars($('#au' + i), items, 'AUDPC (' + unit + ')', 'AUDPC, ' + varLabel(v), true);
   }
   const d = S.distDay[v];
@@ -526,7 +560,7 @@ drop.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') 
 fi.addEventListener('change', () => addFiles([...fi.files]));
 ['dragenter', 'dragover'].forEach(n => drop.addEventListener(n, e => { e.preventDefault(); drop.classList.add('over'); }));
 ['dragleave', 'drop'].forEach(n => drop.addEventListener(n, e => { e.preventDefault(); drop.classList.remove('over'); }));
-drop.addEventListener('drop', e => addFiles([...e.dataTransfer.files].filter(f => /\.(csv|txt|tsv)$/i.test(f.name) || /csv|text/.test(f.type))));
+drop.addEventListener('drop', e => addFiles([...e.dataTransfer.files].filter(f => /\.(csv|txt|tsv|zip)$/i.test(f.name) || /csv|text|zip/.test(f.type))));
 window.addEventListener('dragover', e => e.preventDefault()); window.addEventListener('drop', e => e.preventDefault());
 $('#demoBtn').addEventListener('click', () => { S.files = []; demo(); initDefaults(); refresh(); });
 $('#clearBtn').addEventListener('click', () => { S.files = []; refresh(); });
@@ -536,6 +570,8 @@ $('#condCol').addEventListener('change', e => { S.condCol = e.target.value; S.hi
 $('#groupMode').addEventListener('change', e => { S.groupMode = e.target.value; S.hidden = new Set(); refresh(); });
 $('#errMode').addEventListener('change', e => { S.err = e.target.value; refresh(); });
 $('#day0').addEventListener('change', e => { S.day0 = e.target.value; S.day0Auto = !e.target.value; refresh(); });
+$('#tracked').addEventListener('change', e => { S.tracked = e.target.checked; refresh(); });
+$('#showUnits').addEventListener('change', e => { S.showUnits = e.target.checked; refresh(); });
 $('#incRef').addEventListener('change', e => { S.incRef = e.target.checked; refresh(); });
 $('#exFlag').addEventListener('change', e => { S.exFlag = e.target.checked; refresh(); });
 $('#varChips').addEventListener('change', e => { const v = e.target.dataset.var; if (!v) return; e.target.checked ? S.vars.add(v) : S.vars.delete(v); refresh(); });

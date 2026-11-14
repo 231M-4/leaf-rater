@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Leaf Rater Grapher</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f7; --surface: #fcfcfb; --ink: #0b0b0b; --ink2: #52514e; --muted: #898781;
+  --grid: #e1e0d9; --axis: #c3c2b7; --border: rgba(11,11,11,0.10); --wash: rgba(11,11,11,0.05);
+  --accent: #2a78d6; --warn-bg: #fdf3d9; --warn-ink: #5c4300;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0d0d0d; --surface: #1a1a19; --ink: #f0efec; --ink2: #c3c2b7; --muted: #898781;
+    --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10); --wash: rgba(255,255,255,0.06);
+    --accent: #3987e5; --warn-bg: #3a2f10; --warn-ink: #f3d98a;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1180px; margin: 0 auto; padding: 20px 16px 60px; }
+h1 { font-size: 22px; margin: 0 0 2px; }
+h2 { font-size: 16px; margin: 0 0 10px; }
+h3 { font-size: 14px; margin: 0 0 2px; font-weight: 600; }
+p { margin: 0 0 8px; }
+.sub { color: var(--ink2); margin-bottom: 16px; }
+.muted { color: var(--ink2); font-size: 13px; }
+.panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+.drop { border: 1.5px dashed var(--axis); border-radius: 10px; padding: 22px 16px; text-align: center; cursor: pointer; }
+.drop.over { border-color: var(--accent); background: var(--wash); }
+.drop strong { display: block; margin-bottom: 2px; }
+button, select, input { font: inherit; color: inherit; }
+.btn { background: var(--surface); border: 1px solid var(--axis); border-radius: 7px; padding: 5px 11px; cursor: pointer; font-size: 13px; }
+.btn:hover { background: var(--wash); }
+.btn.link { border: none; background: none; color: var(--accent); padding: 2px 4px; text-decoration: underline; }
+select, input[type=date], input[type=text] { max-width: 100%; background: var(--surface); border: 1px solid var(--axis); border-radius: 7px; padding: 4px 8px; font-size: 13px; }
+.row { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
+.field { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--ink2); }
+.field > select, .field > input { color: var(--ink); }
+.tablewrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; padding: 5px 10px 5px 0; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th { color: var(--ink2); font-weight: 600; font-size: 12px; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--axis); border-radius: 999px; padding: 3px 10px 3px 8px; font-size: 13px; cursor: pointer; user-select: none; background: var(--surface); }
+.chip input { margin: 0; }
+.chip.off { opacity: .5; }
+.sw { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; }
+.grid2 { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 14px; }
+@media (max-width: 860px) { .grid2 { grid-template-columns: minmax(0, 1fr); } }
+.chart { position: relative; border: 1px solid var(--border); border-radius: 8px; padding: 12px 12px 6px; background: var(--surface); min-width: 0; }
+.chart .head { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; flex-wrap: wrap; }
+.chart .tools { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+.chart svg { display: block; width: 100%; height: auto; }
+.tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--axis); border-radius: 7px; padding: 7px 9px; font-size: 12px; box-shadow: 0 3px 12px rgba(0,0,0,.18); z-index: 5; display: none; max-width: 300px; }
+.tip b { font-weight: 600; }
+.tip .l { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.tip .l span.v { margin-left: auto; padding-left: 12px; font-variant-numeric: tabular-nums; }
+.note { background: var(--warn-bg); color: var(--warn-ink); border-radius: 7px; padding: 7px 10px; font-size: 13px; margin: 8px 0; }
+details { margin-top: 10px; }
+summary { cursor: pointer; font-size: 13px; color: var(--ink2); }
+.toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: var(--ink); color: var(--page); padding: 8px 14px; border-radius: 8px; font-size: 13px; display: none; z-index: 20; }
+.hidden { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Leaf Rater Grapher</h1>
+  <p class="sub">Load one Leaf Rater CSV per rating date. Get a disease progress curve and the AUDPC for each condition. Everything stays in this browser.</p>
+
+  <section class="panel">
+    <div class="drop" id="drop" tabindex="0" role="button" aria-label="Add CSV files">
+      <strong>Drop Leaf Rater CSV files here, or click to choose</strong>
+      <span class="muted">One file per time point. Several files from the same day are pooled.</span>
+      <input type="file" id="fileInput" accept=".csv,text/csv" multiple class="hidden">
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="btn link" id="demoBtn">Load example data</button>
+      <button class="btn link hidden" id="clearBtn">Remove all files</button>
+    </div>
+    <div id="filesBox" class="hidden" style="margin-top:8px">
+      <div class="tablewrap"><table id="filesTable"></table></div>
+      <p class="muted" style="margin-top:8px">The rating date is read from the <code>datetime</code> column. Change it here if a session was rated on a different day than the leaves were sampled.</p>
+    </div>
+  </section>
+
+  <section class="panel hidden" id="setup">
+    <h2>What to plot</h2>
+    <div class="row" style="align-items:flex-end; margin-bottom:12px">
+      <label class="field">Condition column<select id="condCol"></select></label>
+      <label class="field">Group codes by<select id="groupMode">
+        <option value="full">Full code (every code is a condition)</option>
+        <option value="split">Treatment, with last part as replicate (T3-R2 → T3, rep R2)</option>
+      </select></label>
+      <label class="field">Day 0 (e.g. inoculation)<input type="date" id="day0"></label>
+      <label class="field">Error bars<select id="errMode">
+        <option value="se">Standard error</option><option value="sd">Standard deviation</option><option value="none">None</option>
+      </select></label>
+      <label class="chip" style="border-radius:7px"><input type="checkbox" id="incRef"> Include control leaf (REF)</label>
+      <label class="chip" style="border-radius:7px"><input type="checkbox" id="exFlag"> Exclude flagged leaves</label>
+    </div>
+    <h3>Variables</h3>
+    <div class="chips" id="varChips" style="margin:6px 0 12px"></div>
+    <h3>Conditions <button class="btn link" id="allOn">all</button><button class="btn link" id="allOff">none</button></h3>
+    <div class="chips" id="condChips" style="margin-top:6px"></div>
+    <div id="unitNote" class="muted" style="margin-top:10px"></div>
+  </section>
+
+  <div id="out"></div>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+'use strict';
+/* ---------- helpers ---------- */
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const mean = a => a.reduce((s, v) => s + v, 0) / a.length;
+const sd = a => { if (a.length < 2) return null; const m = mean(a); return Math.sqrt(a.reduce((s, v) => s + (v - m) ** 2, 0) / (a.length - 1)); };
+const se = a => { const s = sd(a); return s == null ? null : s / Math.sqrt(a.length); };
+const natCmp = (a, b) => String(a).localeCompare(String(b), undefined, {numeric: true, sensitivity: 'base'});
+const fmt = (v, d) => { if (v == null || !isFinite(v)) return ''; if (d == null) { const a = Math.abs(v); d = a >= 1000 ? 0 : a >= 100 ? 1 : 2; } return v.toFixed(d); };
+const isoDay = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+const dayNum = s => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d) / 864e5; };
+const prettyDay = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'}); };
+let toastT; function toast(m) { const t = $('#toast'); t.textContent = m; t.style.display = 'block'; clearTimeout(toastT); toastT = setTimeout(() => t.style.display = 'none', 3200); }
+
+/* ---------- CSV ---------- */
+function parseCSV(text) {
+  text = text.replace(/^﻿/, '');
+  const first = text.split(/\r?\n/, 1)[0];
+  const count = ch => { let n = 0, q = false; for (const c of first) { if (c === '"') q = !q; else if (c === ch && !q) n++; } return n; };
+  const delim = [',', ';', '\t'].sort((a, b) => count(b) - count(a))[0];
+  const rows = []; let row = [], cur = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
+    else if (c === '"') q = true;
+    else if (c === delim) { row.push(cur); cur = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cur); cur = ''; if (row.length > 1 || row[0] !== '') rows.push(row); row = []; }
+    else cur += c;
+  }
+  row.push(cur); if (row.length > 1 || row[0] !== '') rows.push(row);
+  if (rows.length < 2) throw new Error('no data rows');
+  const headers = rows[0].map(h => h.trim());
+  return {headers, rows: rows.slice(1).map(r => Object.fromEntries(headers.map((h, i) => [h, (r[i] ?? '').trim()])))};
+}
+const num = v => { if (v == null || v === '') return NaN; const n = Number(String(v).replace(',', '.')); return isFinite(n) ? n : NaN; };
+
+/* ---------- state ---------- */
+const S = {files: [], vars: new Set(), hidden: new Set(), condCol: null, groupMode: 'full', day0: '', day0Auto: true, err: 'se', incRef: false, exFlag: false, distDay: {}};
+let nextId = 1;
+const VAR_LABEL = {pct_diseased: 'Diseased leaf area (%)', pct_chlorotic: 'Chlorotic leaf area (%)', pct_necrotic: 'Necrotic leaf area (%)', auto_pct_diseased: 'Diseased leaf area before manual correction (%)'};
+const VAR_SKIP = new Set(['leaf_no', 'analysis_width_px', 'analysis_height_px', 'app_version', 'classifier_id', 'engine', 'session', 'rater', 'image_id', 'notes', 'flags']);
+const varLabel = v => VAR_LABEL[v] || v;
+const isPct = v => /pct|percent|%/i.test(v);
+
+function addCSV(name, text, lastModified) {
+  let p; try { p = parseCSV(text); } catch (e) { toast(name + ': could not read (' + e.message + ')'); return; }
+  const dates = p.rows.map(r => r.datetime || r.date || r.time || '').map(v => new Date(v)).filter(d => !isNaN(d)).map(d => d.getTime()).sort((a, b) => a - b);
+  const d = dates.length ? new Date(dates[dates.length >> 1]) : new Date(lastModified || Date.now());
+  S.files.push({id: nextId++, name, headers: p.headers, rows: p.rows, date: isoDay(d), dateFromData: dates.length > 0, session: p.rows[0].session || ''});
+}
+async function addFiles(list) {
+  const had = S.files.length;
+  for (const f of list) addCSV(f.name, await f.text(), f.lastModified);
+  if (!had && S.files.length) initDefaults();
+  refresh();
+}
+
+function allHeaders() { const h = []; for (const f of S.files) for (const x of f.headers) if (!h.includes(x)) h.push(x); return h; }
+function numericCols() {
+  return allHeaders().filter(h => {
+    if (VAR_SKIP.has(h)) return false; let n = 0, k = 0;
+    for (const f of S.files) for (const r of f.rows) { const v = r[h]; if (v == null || v === '') continue; n++; if (!isNaN(num(v))) k++; }
+    return n > 0 && k / n >= 0.8;
+  });
+}
+const REP_RE = /^(.*\S)\s*[-_./ ]\s*([^-_./ ]+)$/;
+function initDefaults() {
+  const H = allHeaders(), N = numericCols();
+  S.condCol = H.includes('treatment_code') ? 'treatment_code' : (H.find(h => !N.includes(h)) || H[0]);
+  S.vars = new Set(N.includes('pct_diseased') ? ['pct_diseased'] : N.slice(0, 1));
+  const codes = [...new Set(S.files.flatMap(f => f.rows.map(r => r[S.condCol] || '')))].filter(c => c && c.toUpperCase() !== 'REF');
+  const hits = codes.filter(c => /^.+[-_./ ](r|rep|b|blk|block|plot|p)\.?\d+$/i.test(c)).length;
+  S.groupMode = codes.length && hits / codes.length >= 0.8 ? 'split' : 'full';
+  S.hidden = new Set(); S.day0Auto = true;
+}
+function splitCode(raw) {
+  if (S.groupMode === 'split') { const m = raw.match(REP_RE); if (m) return {cond: m[1], rep: m[2]}; }
+  return {cond: raw, rep: ''};
+}
+
+/* ---------- analysis ---------- */
+function observations() {
+  const obs = [];
+  for (const f of S.files) for (const r of f.rows) {
+    const raw = r[S.condCol] || ''; if (!raw) continue;
+    if (!S.incRef && raw.toUpperCase() === 'REF') continue;
+    if (S.exFlag && r.flags) continue;
+    const {cond, rep} = splitCode(raw);
+    obs.push({date: f.date, cond, rep, r});
+  }
+  return obs;
+}
+function analyse(v, obs, dates, day0) {
+  const split = S.groupMode === 'split';
+  const byCond = new Map();
+  for (const o of obs) {
+    const x = num(o.r[v]); if (isNaN(x)) continue;
+    if (!byCond.has(o.cond)) byCond.set(o.cond, new Map());
+    const m = byCond.get(o.cond); if (!m.has(o.date)) m.set(o.date, []);
+    m.get(o.date).push({rep: o.rep, x});
+  }
+  const res = [];
+  for (const [cond, m] of byCond) {
+    const pts = [], repSeries = new Map();
+    for (const date of dates) {
+      const L = m.get(date); if (!L) continue;
+      let units, labels;
+      if (split) {
+        const g = new Map(); for (const l of L) { if (!g.has(l.rep)) g.set(l.rep, []); g.get(l.rep).push(l.x); }
+        labels = [...g.keys()].sort(natCmp); units = labels.map(k => mean(g.get(k)));
+        labels.forEach((k, i) => { if (!repSeries.has(k)) repSeries.set(k, []); repSeries.get(k).push({day: dayNum(date) - day0, y: units[i]}); });
+      } else { units = L.map(l => l.x); labels = null; }
+      pts.push({date, day: dayNum(date) - day0, n: units.length, leaves: L.length, mean: mean(units), sd: sd(units), se: se(units), units, labels});
+    }
+    const trap = P => { let a = 0; for (let i = 1; i < P.length; i++) a += (P[i].y + P[i - 1].y) / 2 * (P[i].day - P[i - 1].day); return a; };
+    let audpc = null;
+    if (dates.length >= 2) {
+      if (split) {
+        const vals = [], reps = []; let incomplete = false;
+        for (const k of [...repSeries.keys()].sort(natCmp)) { const P = repSeries.get(k); if (P.length < dates.length) incomplete = true; if (P.length >= 2) { vals.push(trap(P)); reps.push(k); } }
+        if (vals.length) audpc = {mean: mean(vals), sd: sd(vals), se: se(vals), n: vals.length, vals, reps, incomplete};
+      } else if (pts.length >= 2) {
+        const a = trap(pts.map(p => ({day: p.day, y: p.mean})));
+        audpc = {mean: a, sd: null, se: null, n: 1, vals: [a], reps: null, incomplete: pts.length < dates.length};
+      }
+      if (audpc) { const span = pts[pts.length - 1].day - pts[0].day; audpc.perDay = span > 0 ? audpc.mean / span : null; }
+    }
+    res.push({cond, pts, audpc});
+  }
+  return res.sort((a, b) => natCmp(a.cond, b.cond));
+}
+
+/* ---------- theme & series encoding ---------- */
+const LIGHT = {surface: '#fcfcfb', ink: '#0b0b0b', ink2: '#52514e', muted: '#898781', grid: '#e1e0d9', axis: '#c3c2b7', series: ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300', '#6250d6', '#e34948']};
+const DARK = {surface: '#1a1a19', ink: '#f0efec', ink2: '#c3c2b7', muted: '#898781', grid: '#2c2c2a', axis: '#383835', series: ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#0ca30c', '#9085e9', '#e66767']};
+const mqDark = window.matchMedia('(prefers-color-scheme: dark)');
+let T = mqDark.matches ? DARK : LIGHT;
+mqDark.addEventListener('change', e => { T = e.matches ? DARK : LIGHT; refresh(); });
+const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
+let ENC = new Map();
+function encode(conds) { ENC = new Map(conds.map((c, i) => [c, {color: i % 8, shape: (i + Math.floor(i / 8)) % 4, dash: i >= 8 ? (i >= 16 ? '2 4' : '6 4') : ''}])); }
+const colorOf = c => T.series[(ENC.get(c) || {color: 0}).color];
+function marker(c, x, y, r, extra = '') {
+  const e = ENC.get(c) || {shape: 0}, f = colorOf(c), st = `fill="${f}" stroke="${T.surface}" stroke-width="2" ${extra}`;
+  if (e.shape === 1) return `<rect x="${x - r * .9}" y="${y - r * .9}" width="${r * 1.8}" height="${r * 1.8}" ${st}/>`;
+  if (e.shape === 2) return `<path d="M${x},${y - r * 1.25}L${x + r * 1.25},${y}L${x},${y + r * 1.25}L${x - r * 1.25},${y}Z" ${st}/>`;
+  if (e.shape === 3) return `<path d="M${x},${y - r * 1.2}L${x + r * 1.15},${y + r * .9}L${x - r * 1.15},${y + r * .9}Z" ${st}/>`;
+  return `<circle cx="${x}" cy="${y}" r="${r}" ${st}/>`;
+}
+
+/* ---------- chart primitives ---------- */
+function niceTicks(lo, hi, n = 5) {
+  if (hi <= lo) hi = lo + 1;
+  const raw = (hi - lo) / n, p = 10 ** Math.floor(Math.log10(raw)), f = raw / p;
+  const step = (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * p;
+  const t = []; for (let v = Math.ceil(lo / step - 1e-9) * step; v <= hi + step * 1e-6; v += step) t.push(Math.abs(v) < step * 1e-9 ? 0 : +v.toPrecision(12));
+  if (t[t.length - 1] < hi - step * 1e-6) t.push(+(t[t.length - 1] + step).toPrecision(12));
+  return t;
+}
+const txt = (x, y, s, o = {}) => `<text x="${x}" y="${y}" font-family='${FONT}' font-size="${o.size || 12}" fill="${o.fill || T.ink2}" text-anchor="${o.anchor || 'start'}" ${o.weight ? `font-weight="${o.weight}"` : ''} ${o.rot ? `transform="rotate(${o.rot} ${x} ${y})"` : ''}>${esc(s)}</text>`;
+let measureCtx;
+function textW(s, size = 12) { measureCtx = measureCtx || document.createElement('canvas').getContext('2d'); measureCtx.font = size + 'px ' + FONT; return measureCtx.measureText(s).width; }
+function errOf(p) { return S.err === 'se' ? p.se : S.err === 'sd' ? p.sd : null; }
+const errName = () => S.err === 'se' ? 'SE' : S.err === 'sd' ? 'SD' : '';
+function legendSVG(conds, W, y0) {
+  let x = 0, y = y0, out = '';
+  for (const c of conds) {
+    const w = 26 + textW(c) + 16;
+    if (x + w > W && x > 0) { x = 0; y += 18; }
+    const e = ENC.get(c);
+    out += `<line x1="${x}" x2="${x + 20}" y1="${y}" y2="${y}" stroke="${colorOf(c)}" stroke-width="2" ${e.dash ? `stroke-dasharray="${e.dash}"` : ''}/>` + marker(c, x + 10, y, 4) + txt(x + 26, y + 4, c);
+    x += w;
+  }
+  return {svg: out, bottom: y + 12};
+}
+function svgWrap(W, H, body, title) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(title)}"><rect width="${W}" height="${H}" fill="${T.surface}"/>${body}</svg>`;
+}
+
+/* ---------- time course ---------- */
+function drawTime(el, v, res, dates, day0) {
+  const W = Math.max(320, Math.floor(el.clientWidth)), conds = res.map(r => r.cond);
+  const leg = legendSVG(conds, W - 8, 10);
+  const m = {l: 52, r: 16, t: leg.bottom + 10, b: 46}, ph = 280, H = m.t + ph + m.b, pw = W - m.l - m.r;
+  const days = dates.map(d => dayNum(d) - day0);
+  let ymax = 0, ymin = 0;
+  for (const r of res) for (const p of r.pts) { const e = errOf(p) || 0; ymax = Math.max(ymax, p.mean + e); ymin = Math.min(ymin, p.mean - e); }
+  const yt = niceTicks(ymin, ymax || 1), y0 = yt[0], y1 = yt[yt.length - 1];
+  const span = days[days.length - 1] - days[0] || 1, pad = span * 0.04;
+  const X = d => m.l + (d - days[0] + pad) / (span + 2 * pad) * pw, Y = y => m.t + ph - (y - y0) / (y1 - y0) * ph;
+  let g = `<g transform="translate(4,0)">${leg.svg}</g>`;
+  for (const t of yt) g += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(t)}" y2="${Y(t)}" stroke="${t === 0 ? T.axis : T.grid}" stroke-width="1"/>` + txt(m.l - 8, Y(t) + 4, String(t), {anchor: 'end', fill: T.muted});
+  const xt = days.length <= 12 ? days : niceTicks(days[0], days[days.length - 1], 8).filter(t => t >= days[0] && t <= days[days.length - 1]);
+  for (const t of xt) g += `<line x1="${X(t)}" x2="${X(t)}" y1="${m.t + ph}" y2="${m.t + ph + 5}" stroke="${T.axis}"/>` + txt(X(t), m.t + ph + 19, String(t), {anchor: 'middle', fill: T.muted});
+  g += txt(m.l + pw / 2, H - 8, 'Days after ' + prettyDay(S.day0), {anchor: 'middle'});
+  g += txt(14, m.t + ph / 2, varLabel(v), {anchor: 'middle', rot: -90});
+  const cap = 4;
+  for (const r of res) {
+    const c = colorOf(r.cond), e = ENC.get(r.cond);
+    for (const p of r.pts) { const er = errOf(p); if (er) g += `<path d="M${X(p.day)},${Y(p.mean - er)}V${Y(p.mean + er)}M${X(p.day) - cap},${Y(p.mean - er)}h${cap * 2}M${X(p.day) - cap},${Y(p.mean + er)}h${cap * 2}" stroke="${c}" stroke-width="1.25" fill="none"/>`; }
+    if (r.pts.length > 1) g += `<path d="${r.pts.map((p, i) => (i ? 'L' : 'M') + X(p.day) + ',' + Y(p.mean)).join('')}" stroke="${c}" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round" ${e.dash ? `stroke-dasharray="${e.dash}"` : ''}/>`;
+  }
+  for (const r of res) for (const p of r.pts) g += marker(r.cond, X(p.day), Y(p.mean), 4.5);
+  g += `<line class="xh" x1="0" x2="0" y1="${m.t}" y2="${m.t + ph}" stroke="${T.muted}" stroke-width="1" visibility="hidden"/>`;
+  g += `<rect class="hit" x="${m.l}" y="${m.t}" width="${pw}" height="${ph}" fill="transparent"/>`;
+  el.querySelector('.plot').innerHTML = svgWrap(W, H, g, varLabel(v) + ' over time');
+  const svg = el.querySelector('svg'), tip = el.querySelector('.tip'), xh = svg.querySelector('.xh');
+  const move = ev => {
+    const b = svg.getBoundingClientRect(), sx = (ev.clientX - b.left) * W / b.width;
+    let k = 0; days.forEach((d, i) => { if (Math.abs(X(d) - sx) < Math.abs(X(days[k]) - sx)) k = i; });
+    xh.setAttribute('x1', X(days[k])); xh.setAttribute('x2', X(days[k])); xh.setAttribute('visibility', 'visible');
+    const rows = res.map(r => ({r, p: r.pts.find(p => p.date === dates[k])})).filter(o => o.p).sort((a, b) => b.p.mean - a.p.mean);
+    tip.innerHTML = `<b>Day ${days[k]}</b> · ${esc(prettyDay(dates[k]))}` + rows.map(({r, p}) => { const er = errOf(p); return `<div class="l"><span class="sw" style="background:${colorOf(r.cond)}"></span>${esc(r.cond)}<span class="v">${fmt(p.mean)}${er != null ? ' ± ' + fmt(er) : ''} (n=${p.n})</span></div>`; }).join('');
+    placeTip(el, tip, ev);
+  };
+  svg.querySelector('.hit').addEventListener('pointermove', move);
+  svg.querySelector('.hit').addEventListener('pointerdown', move);
+  svg.querySelector('.hit').addEventListener('pointerleave', () => { tip.style.display = 'none'; xh.setAttribute('visibility', 'hidden'); });
+}
+function placeTip(el, tip, ev) {
+  tip.style.display = 'block';
+  const b = el.getBoundingClientRect(); let x = ev.clientX - b.left + 14, y = ev.clientY - b.top + 14;
+  if (x + tip.offsetWidth > b.width - 4) x = Math.max(4, ev.clientX - b.left - tip.offsetWidth - 14);
+  if (y + tip.offsetHeight > b.height - 4) y = Math.max(4, b.height - tip.offsetHeight - 4);
+  tip.style.left = x + 'px'; tip.style.top = y + 'px';
+}
+
+/* ---------- horizontal bars (AUDPC, single time point) ---------- */
+function drawBars(el, items, axisLabel, title, showErr) {
+  // items: {cond, value, err, dots:[{y,label}], tipHtml}
+  const W = Math.max(280, Math.floor(el.clientWidth));
+  const lw = Math.min(W * 0.34, Math.max(40, ...items.map(i => textW(i.cond))) + 12);
+  const m = {l: lw, r: 54, t: 8, b: 42}, rowH = 34, ph = Math.max(rowH, items.length * rowH), H = m.t + ph + m.b, pw = W - m.l - m.r;
+  let hi = 0, lo = 0;
+  for (const i of items) { hi = Math.max(hi, i.value + (showErr && i.err || 0), ...(i.dots || []).map(d => d.y)); lo = Math.min(lo, i.value - (showErr && i.err || 0), ...(i.dots || []).map(d => d.y)); }
+  const xt = niceTicks(lo, hi || 1, Math.max(2, Math.floor(pw / 70))), x0 = xt[0], x1 = xt[xt.length - 1];
+  const X = v => m.l + (v - x0) / (x1 - x0) * pw;
+  let g = '';
+  for (const t of xt) g += `<line x1="${X(t)}" x2="${X(t)}" y1="${m.t}" y2="${m.t + ph}" stroke="${t === 0 ? T.axis : T.grid}" stroke-width="1"/>` + txt(X(t), m.t + ph + 16, String(t), {anchor: 'middle', fill: T.muted});
+  g += txt(m.l + pw / 2, H - 6, axisLabel, {anchor: 'middle'});
+  items.forEach((it, k) => {
+    const cy = m.t + k * rowH + rowH / 2, c = colorOf(it.cond), bh = 16, a = X(0), b = X(it.value), w = Math.abs(b - a), r = Math.min(4, w);
+    let label = it.cond; while (textW(label) > lw - 12 && label.length > 3) label = label.slice(0, -2); if (label !== it.cond) label += '…';
+    g += txt(m.l - 8, cy + 4, label, {anchor: 'end', fill: T.ink});
+    if (w > 0.5) g += it.value >= 0
+      ? `<path d="M${a},${cy - bh / 2}h${w - r}a${r},${r} 0 0 1 ${r},${r}v${bh - 2 * r}a${r},${r} 0 0 1 ${-r},${r}h${-(w - r)}Z" fill="${c}"/>`
+      : `<path d="M${a},${cy - bh / 2}h${-(w - r)}a${r},${r} 0 0 0 ${-r},${r}v${bh - 2 * r}a${r},${r} 0 0 0 ${r},${r}h${w - r}Z" fill="${c}"/>`;
+    for (const [j, d] of (it.dots || []).entries()) { const jy = cy + ((j * 7919) % 11 - 5) * 1.3; g += `<circle cx="${X(d.y)}" cy="${jy}" r="2.6" fill="${T.ink}" fill-opacity="0.45" stroke="${T.surface}" stroke-width="0.75"/>`; }
+    let end = b;
+    if (showErr && it.err) { const e0 = X(it.value - it.err), e1 = X(it.value + it.err); g += `<path d="M${e0},${cy}H${e1}M${e0},${cy - 4}v8M${e1},${cy - 4}v8" stroke="${T.ink}" stroke-width="1.25" fill="none"/>`; end = Math.max(end, e1); }
+    end = Math.max(end, ...(it.dots || []).map(d => X(d.y) + 3));
+    g += txt(Math.min(end + 6, W - 4 - textW(fmt(it.value))), cy + 4, fmt(it.value), {fill: T.ink});
+    g += `<rect class="hit" data-k="${k}" x="0" y="${cy - rowH / 2}" width="${W}" height="${rowH}" fill="transparent"/>`;
+  });
+  el.querySelector('.plot').innerHTML = svgWrap(W, H, g, title);
+  const svg = el.querySelector('svg'), tip = el.querySelector('.tip');
+  svg.querySelectorAll('.hit').forEach(h => {
+    const show = ev => { tip.innerHTML = items[+h.dataset.k].tipHtml; placeTip(el, tip, ev); };
+    h.addEventListener('pointermove', show); h.addEventListener('pointerdown', show);
+    h.addEventListener('pointerleave', () => tip.style.display = 'none');
+  });
+}
+
+/* ---------- export ---------- */
+async function saveFile(filename, data) {
+  try {
+    if (window.claude && typeof window.claude.use === 'function') {
+      const dl = await window.claude.use('downloads');
+      if (dl) { await dl.save({filename, data}); return; }
+    }
+    const blob = data instanceof Blob ? data : new Blob([data]);
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = filename; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  } catch (e) { if (!e || e.code !== 'declined') toast('Could not save the file here' + (e && e.message ? ': ' + e.message : '')); }
+}
+function svgString(chartEl) { return new XMLSerializer().serializeToString(chartEl.querySelector('svg')); }
+function pngBlob(chartEl) {
+  return new Promise((ok, no) => {
+    const svg = chartEl.querySelector('svg'), w = +svg.getAttribute('width'), h = +svg.getAttribute('height');
+    const img = new Image(); img.onload = () => { const c = document.createElement('canvas'); c.width = w * 3; c.height = h * 3; c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); c.toBlob(b => b ? ok(b) : no(new Error('PNG failed')), 'image/png'); };
+    img.onerror = () => no(new Error('PNG failed')); img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgString(chartEl));
+  });
+}
+const csvQ = v => { v = String(v ?? ''); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+const toCSV = rows => rows.map(r => r.map(csvQ).join(',')).join('\n') + '\n';
+function summaryRows(A) {
+  const unit = S.groupMode === 'split' ? 'replicates' : 'leaves';
+  const rows = [['variable', 'condition', 'date', 'day', 'n_' + unit, 'n_leaves', 'mean', 'sd', 'se']];
+  for (const {v, res} of A) for (const r of res) for (const p of r.pts) rows.push([v, r.cond, p.date, p.day, p.n, p.leaves, fmt(p.mean, 3), fmt(p.sd, 3), fmt(p.se, 3)]);
+  return rows;
+}
+function audpcRows(A) {
+  const rows = [['variable', 'condition', 'audpc_mean', 'sd', 'se', 'n_replicates', 'audpc_per_day', 'first_day', 'last_day', 'time_points', 'missing_time_points', 'replicate_values']];
+  for (const {v, res} of A) for (const r of res) if (r.audpc) { const a = r.audpc; rows.push([v, r.cond, fmt(a.mean, 3), fmt(a.sd, 3), fmt(a.se, 3), a.reps ? a.n : '', fmt(a.perDay, 3), r.pts[0].day, r.pts[r.pts.length - 1].day, r.pts.length, a.incomplete ? 'yes' : 'no', a.reps ? a.reps.map((k, i) => k + '=' + fmt(a.vals[i], 2)).join('; ') : '']); }
+  return rows;
+}
+async function copyText(t) { try { await navigator.clipboard.writeText(t); toast('Copied. Paste into a spreadsheet.'); } catch (e) { toast('Copy was blocked by the browser.'); } }
+
+/* ---------- UI ---------- */
+function renderFiles() {
+  $('#filesBox').classList.toggle('hidden', !S.files.length); $('#clearBtn').classList.toggle('hidden', !S.files.length);
+  const fs = [...S.files].sort((a, b) => a.date.localeCompare(b.date) || natCmp(a.name, b.name));
+  $('#filesTable').innerHTML = '<thead><tr><th>File</th><th>Session</th><th class="num">Leaves</th><th>Rating date</th><th></th></tr></thead><tbody>' +
+    fs.map(f => `<tr><td>${esc(f.name)}</td><td>${esc(f.session)}</td><td class="num">${f.rows.length}</td><td><input type="date" data-fid="${f.id}" value="${f.date}">${f.dateFromData ? '' : ' <span class="muted">no datetime column; check</span>'}</td><td><button class="btn link" data-rm="${f.id}">remove</button></td></tr>`).join('') + '</tbody>';
+}
+function chartBox(title, sub, id, extra = '') {
+  return `<div class="chart" id="${id}"><div class="head"><div><h3>${esc(title)}</h3><div class="muted">${sub}</div></div><div class="tools">${extra}<button class="btn" data-png="${id}">PNG</button><button class="btn" data-svg="${id}">SVG</button></div></div><div class="plot"></div><div class="tip"></div></div>`;
+}
+let LAST = null;
+function refresh() {
+  renderFiles();
+  const has = S.files.length > 0; $('#setup').classList.toggle('hidden', !has);
+  if (!has) { $('#out').innerHTML = ''; LAST = null; return; }
+  const H = allHeaders(), N = numericCols();
+  if (!H.includes(S.condCol)) S.condCol = H[0];
+  $('#condCol').innerHTML = H.map(h => `<option ${h === S.condCol ? 'selected' : ''}>${esc(h)}</option>`).join('');
+  $('#groupMode').value = S.groupMode; $('#errMode').value = S.err; $('#incRef').checked = S.incRef; $('#exFlag').checked = S.exFlag;
+  const dates = [...new Set(S.files.map(f => f.date))].sort();
+  if (S.day0Auto || !S.day0) S.day0 = dates[0];
+  $('#day0').value = S.day0;
+  const day0 = dayNum(S.day0);
+  for (const v of [...S.vars]) if (!N.includes(v)) S.vars.delete(v);
+  const order = ['pct_diseased', 'pct_chlorotic', 'pct_necrotic', 'auto_pct_diseased'];
+  const Ns = [...N].sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
+  $('#varChips').innerHTML = Ns.map(v => `<label class="chip ${S.vars.has(v) ? '' : 'off'}"><input type="checkbox" data-var="${esc(v)}" ${S.vars.has(v) ? 'checked' : ''}>${esc(v)}</label>`).join('') || '<span class="muted">No numeric columns found.</span>';
+  const obs = observations();
+  const allConds = [...new Set(obs.map(o => o.cond))].sort(natCmp);
+  encode(allConds);
+  $('#condChips').innerHTML = allConds.map(c => `<label class="chip ${S.hidden.has(c) ? 'off' : ''}"><input type="checkbox" data-cond="${esc(c)}" ${S.hidden.has(c) ? '' : 'checked'}><span class="sw" style="background:${colorOf(c)}"></span>${esc(c)}</label>`).join('');
+  const split = S.groupMode === 'split';
+  const nrep = split ? new Set(obs.map(o => o.cond + '\u0000' + o.rep)).size : 0;
+  $('#unitNote').innerHTML = split
+    ? `Replicates are the unit: leaves are averaged within each replicate, then n, ${errName() || 'spread'} and AUDPC are calculated across replicates (${nrep} treatment × replicate units found).`
+    : `Leaves are the unit: n and ${errName() || 'spread'} are calculated across leaves. AUDPC is calculated on the condition means, so it has no error bar. If your codes carry a replicate (T3-R2), switch “Group codes by” to get AUDPC per replicate.`;
+  const shown = obs.filter(o => !S.hidden.has(o.cond));
+  const A = [...S.vars].sort((a, b) => Ns.indexOf(a) - Ns.indexOf(b)).map(v => ({v, res: analyse(v, shown, dates, day0)}));
+  LAST = {A, dates, day0};
+  const out = $('#out');
+  if (!A.length) { out.innerHTML = '<section class="panel muted">Choose at least one variable.</section>'; return; }
+  if (!shown.length) { out.innerHTML = '<section class="panel muted">No leaves match the current selection.</section>'; return; }
+  const multi = dates.length >= 2;
+  let html = '';
+  A.forEach(({v, res}, i) => {
+    const unit = isPct(v) ? '%·days' : 'units·days', nc = res.length;
+    html += `<section class="panel"><h2>${esc(varLabel(v))}</h2>`;
+    if (nc > 8) html += `<div class="note">${nc} conditions are shown. Colours repeat after eight; marker shape and line dash keep them apart, but the chart reads better with fewer conditions switched on.</div>`;
+    if (multi) {
+      const inc = res.some(r => r.audpc && r.audpc.incomplete);
+      html += `<div class="grid2">${chartBox('Disease progress', `Mean${errName() ? ' ± ' + errName() : ''} per condition at each rating date`, 'tc' + i)}${chartBox('AUDPC', `Area under the curve, ${unit}${split && errName() ? ', mean ± ' + errName() + ' of replicates' : ''}`, 'au' + i)}</div>`;
+      if (inc) html += `<div class="note">Some conditions${split ? ' or replicates' : ''} were not rated at every time point. Their AUDPC covers a shorter period and is not directly comparable; see the table.</div>`;
+    } else html += `<div class="note">One time point loaded. Add CSV files from other rating dates to get the disease progress curve and AUDPC.</div>`;
+    if (!(v in S.distDay) || !dates.includes(S.distDay[v])) S.distDay[v] = dates[dates.length - 1];
+    const sel = multi ? `<select data-dist="${esc(v)}">${dates.map(d => `<option value="${d}" ${d === S.distDay[v] ? 'selected' : ''}>Day ${dayNum(d) - day0} · ${esc(prettyDay(d))}</option>`).join('')}</select>` : '';
+    html += `<div style="margin-top:14px">${chartBox('Single time point', `Bar = mean${errName() ? ' ± ' + errName() : ''}; dots = individual ${split ? 'replicates' : 'leaves'}`, 'di' + i, sel)}</div>`;
+    html += `<details><summary>Table</summary><div class="tablewrap" style="margin-top:8px">${tableHTML(v, res, dates, day0, multi, unit)}</div></details></section>`;
+  });
+  html += `<section class="panel"><h2>Export</h2><div class="row"><button class="btn" data-exp="sum">Summary CSV</button>${multi ? '<button class="btn" data-exp="audpc">AUDPC CSV</button>' : ''}<button class="btn" data-exp="copysum">Copy summary</button>${multi ? '<button class="btn" data-exp="copyaudpc">Copy AUDPC</button>' : ''}</div>
+    <p class="muted" style="margin-top:10px">AUDPC = Σ (y<sub>i</sub> + y<sub>i+1</sub>) / 2 × (t<sub>i+1</sub> − t<sub>i</sub>), with t in days. AUDPC per day is the area divided by the length of the rated period, which gives the average level over that period.</p></section>`;
+  out.innerHTML = html;
+  A.forEach(({v, res}, i) => drawPanel(i, v, res, dates, day0, multi));
+}
+function drawPanel(i, v, res, dates, day0, multi) {
+  const split = S.groupMode === 'split', unit = isPct(v) ? '%·days' : 'units·days';
+  if (multi) {
+    drawTime($('#tc' + i), v, res, dates, day0);
+    const items = res.filter(r => r.audpc).map(r => { const a = r.audpc, er = S.err === 'se' ? a.se : S.err === 'sd' ? a.sd : null;
+      return {cond: r.cond, value: a.mean, err: er, dots: a.reps && a.n > 1 ? a.vals.map(y => ({y})) : [],
+        tipHtml: `<b>${esc(r.cond)}</b><div>AUDPC ${fmt(a.mean)} ${unit}${er != null ? ' ± ' + fmt(er) + ' ' + errName() : ''}</div>${a.reps ? `<div>${a.n} replicate${a.n > 1 ? 's' : ''}: ${a.reps.map((k, j) => esc(k) + ' ' + fmt(a.vals[j])).join(', ')}</div>` : '<div>From condition means</div>'}<div>Day ${r.pts[0].day} to ${r.pts[r.pts.length - 1].day}${a.perDay != null ? ' · ' + fmt(a.perDay) + ' per day' : ''}</div>${a.incomplete ? '<div>Not rated at every time point</div>' : ''}`}; });
+    drawBars($('#au' + i), items, 'AUDPC (' + unit + ')', 'AUDPC, ' + varLabel(v), true);
+  }
+  const d = S.distDay[v];
+  const items = res.map(r => ({r, p: r.pts.find(p => p.date === d)})).filter(o => o.p).map(({r, p}) => { const er = errOf(p);
+    return {cond: r.cond, value: p.mean, err: er, dots: p.n > 1 ? p.units.map(y => ({y})) : [],
+      tipHtml: `<b>${esc(r.cond)}</b><div>Mean ${fmt(p.mean)}${er != null ? ' ± ' + fmt(er) + ' ' + errName() : ''}</div><div>${split ? p.n + ' replicate' + (p.n > 1 ? 's' : '') + ', ' : ''}${p.leaves} lea${p.leaves > 1 ? 'ves' : 'f'}</div><div>Range ${fmt(Math.min(...p.units))} to ${fmt(Math.max(...p.units))}</div>`}; });
+  drawBars($('#di' + i), items, varLabel(v), varLabel(v) + ' on ' + prettyDay(d), true);
+}
+function tableHTML(v, res, dates, day0, multi, unit) {
+  let h = '<table><thead><tr><th>Condition</th>' + dates.map(d => `<th class="num">Day ${dayNum(d) - day0}<br><span style="font-weight:400">${esc(prettyDay(d))}</span></th>`).join('') + (multi ? `<th class="num">AUDPC<br><span style="font-weight:400">${unit}</span></th><th class="num">per day</th>` : '') + '</tr></thead><tbody>';
+  for (const r of res) {
+    h += `<tr><td><span class="sw" style="background:${colorOf(r.cond)}"></span> ${esc(r.cond)}</td>` + dates.map(d => { const p = r.pts.find(p => p.date === d); if (!p) return '<td class="num">–</td>'; const er = errOf(p); return `<td class="num">${fmt(p.mean)}${er != null ? ' ± ' + fmt(er) : ''} <span class="muted">(${p.n})</span></td>`; }).join('');
+    if (multi) { const a = r.audpc, er = a && (S.err === 'se' ? a.se : S.err === 'sd' ? a.sd : null); h += a ? `<td class="num">${fmt(a.mean)}${er != null ? ' ± ' + fmt(er) : ''}${a.reps ? ` <span class="muted">(${a.n})</span>` : ''}${a.incomplete ? ' †' : ''}</td><td class="num">${fmt(a.perDay)}</td>` : '<td class="num">–</td><td class="num">–</td>'; }
+    h += '</tr>';
+  }
+  return h + `</tbody></table><p class="muted" style="margin-top:6px">Mean${errName() ? ' ± ' + errName() : ''}, n in brackets.${multi ? ' † not rated at every time point.' : ''}</p>`;
+}
+
+/* ---------- example data ---------- */
+function demo() {
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-9)) * Math.cos(2 * Math.PI * rnd());
+  const trts = {'UTC': [30, 0.34, 9], 'FUNG-A': [9, 0.30, 12], 'FUNG-B': [16, 0.32, 11], 'BIO-1': [24, 0.30, 10]}; // max, rate, midpoint day
+  const start = new Date(); start.setHours(10, 0, 0, 0); start.setDate(start.getDate() - 21);
+  const H = ['session', 'crop', 'rater', 'datetime', 'treatment_code', 'leaf_no', 'image_id', 'leaf_px', 'healthy_px', 'chlorotic_px', 'necrotic_px', 'pct_chlorotic', 'pct_necrotic', 'pct_diseased', 'auto_pct_diseased', 'manually_corrected', 'classifier_id', 'engine', 'app_version', 'analysis_width_px', 'analysis_height_px', 'working_image_kept', 'original_kept', 'leaf_detection', 'flags', 'notes'];
+  [0, 5, 9, 14, 21].forEach(day => {
+    const dt = new Date(start); dt.setDate(dt.getDate() + day); const lines = [H.join(',')];
+    lines.push(['Example day ' + day, 'soybean', 'demo', dt.toISOString(), 'REF', 1, 'REF-001', 200000, 199800, 150, 50, '0.08', '0.03', '0.10', '0.10', 'no', 'demo-v1', 'rf-pixel-16f', '0.6', 1400, 1050, 'no', 'no', 'learned', '', ''].join(','));
+    for (const [t, [mx, k, mid]] of Object.entries(trts)) for (let rep = 1; rep <= 3; rep++) { const repEff = 1 + gauss() * 0.12;
+      for (let leaf = 1; leaf <= 5; leaf++) {
+        const dis = Math.max(0, Math.min(95, mx / (1 + Math.exp(-k * (day - mid))) * repEff * (1 + gauss() * 0.25) + Math.abs(gauss()) * 0.3)), nec = dis * Math.min(0.7, 0.1 + day * 0.02) * (0.8 + rnd() * 0.4), chl = dis - nec, px = 180000 + Math.floor(rnd() * 60000);
+        lines.push(['Example day ' + day, 'soybean', 'demo', dt.toISOString(), `${t}-R${rep}`, leaf, `${t}-R${rep}-00${leaf}`, px, Math.round(px * (1 - dis / 100)), Math.round(px * chl / 100), Math.round(px * nec / 100), chl.toFixed(2), nec.toFixed(2), dis.toFixed(2), dis.toFixed(2), 'no', 'demo-v1', 'rf-pixel-16f', '0.6', 1400, 1050, 'no', 'no', 'learned', '', ''].join(','));
+      } }
+    addCSV(`Example_day_${day}.csv`, lines.join('\n') + '\n');
+  });
+}
+
+/* ---------- events ---------- */
+const drop = $('#drop'), fi = $('#fileInput');
+drop.addEventListener('click', () => { fi.value = ''; fi.click(); });
+drop.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fi.click(); } });
+fi.addEventListener('change', () => addFiles([...fi.files]));
+['dragenter', 'dragover'].forEach(n => drop.addEventListener(n, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave', 'drop'].forEach(n => drop.addEventListener(n, e => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', e => addFiles([...e.dataTransfer.files].filter(f => /\.(csv|txt|tsv)$/i.test(f.name) || /csv|text/.test(f.type))));
+window.addEventListener('dragover', e => e.preventDefault()); window.addEventListener('drop', e => e.preventDefault());
+$('#demoBtn').addEventListener('click', () => { S.files = []; demo(); initDefaults(); refresh(); });
+$('#clearBtn').addEventListener('click', () => { S.files = []; refresh(); });
+$('#filesTable').addEventListener('change', e => { const id = e.target.dataset.fid; if (!id || !e.target.value) return; S.files.find(f => f.id == id).date = e.target.value; refresh(); });
+$('#filesTable').addEventListener('click', e => { const id = e.target.dataset.rm; if (!id) return; S.files = S.files.filter(f => f.id != id); refresh(); });
+$('#condCol').addEventListener('change', e => { S.condCol = e.target.value; S.hidden = new Set(); refresh(); });
+$('#groupMode').addEventListener('change', e => { S.groupMode = e.target.value; S.hidden = new Set(); refresh(); });
+$('#errMode').addEventListener('change', e => { S.err = e.target.value; refresh(); });
+$('#day0').addEventListener('change', e => { S.day0 = e.target.value; S.day0Auto = !e.target.value; refresh(); });
+$('#incRef').addEventListener('change', e => { S.incRef = e.target.checked; refresh(); });
+$('#exFlag').addEventListener('change', e => { S.exFlag = e.target.checked; refresh(); });
+$('#varChips').addEventListener('change', e => { const v = e.target.dataset.var; if (!v) return; e.target.checked ? S.vars.add(v) : S.vars.delete(v); refresh(); });
+$('#condChips').addEventListener('change', e => { const c = e.target.dataset.cond; if (c == null) return; e.target.checked ? S.hidden.delete(c) : S.hidden.add(c); refresh(); });
+$('#allOn').addEventListener('click', () => { S.hidden = new Set(); refresh(); });
+$('#allOff').addEventListener('click', () => { S.hidden = new Set(ENC.keys()); refresh(); });
+$('#out').addEventListener('change', e => { const v = e.target.dataset.dist; if (v) { S.distDay[v] = e.target.value; refresh(); } });
+$('#out').addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b || !LAST) return;
+  const name = id => { const k = +id.slice(2), kind = {tc: 'progress', au: 'AUDPC', di: 'timepoint'}[id.slice(0, 2)]; return 'LeafRater_' + LAST.A[k].v + '_' + kind; };
+  if (b.dataset.svg) await saveFile(name(b.dataset.svg) + '.svg', svgString($('#' + b.dataset.svg)));
+  else if (b.dataset.png) { try { await saveFile(name(b.dataset.png) + '.png', await pngBlob($('#' + b.dataset.png))); } catch (err) { toast('PNG export failed here; use SVG.'); } }
+  else if (b.dataset.exp === 'sum') await saveFile('LeafRater_summary.csv', toCSV(summaryRows(LAST.A)));
+  else if (b.dataset.exp === 'audpc') await saveFile('LeafRater_AUDPC.csv', toCSV(audpcRows(LAST.A)));
+  else if (b.dataset.exp === 'copysum') await copyText(summaryRows(LAST.A).map(r => r.join('\t')).join('\n'));
+  else if (b.dataset.exp === 'copyaudpc') await copyText(audpcRows(LAST.A).map(r => r.join('\t')).join('\n'));
+});
+let rz; window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (LAST) refresh(); }, 150); });
+</script>
+</body>
+</html>

@@ -157,7 +157,7 @@ function parseCSV(text) {
 const num = v => { if (v == null || v === '') return NaN; const n = Number(String(v).replace(',', '.')); return isFinite(n) ? n : NaN; };
 
 /* ---------- state ---------- */
-const S = {files: [], vars: new Set(), hidden: new Set(), condCol: null, groupMode: 'full', day0: '', day0Auto: true, err: 'se', incRef: false, exFlag: false, tracked: false, showUnits: false, barDir: 'h', pal: 'default', distDay: {}};
+const S = {files: [], vars: new Set(), hidden: new Set(), condCol: null, groupMode: 'full', day0: '', day0Auto: true, err: 'se', incRef: false, exFlag: false, tracked: false, showUnits: false, barDir: 'h', pal: 'default', expBg: 'screen', distDay: {}};
 const keyed = () => S.groupMode === 'split' || S.tracked;
 const unitWord = n => S.tracked ? (n === 1 ? 'leaf' : 'leaves') : S.groupMode === 'split' ? (n === 1 ? 'replicate' : 'replicates') : (n === 1 ? 'leaf' : 'leaves');
 let nextId = 1;
@@ -478,12 +478,20 @@ async function saveFile(filename, data) {
   } catch (e) { if (!e || e.code !== 'declined') toast('Could not save the file here' + (e && e.message ? ': ' + e.message : '')); }
 }
 function svgString(chartEl) { return new XMLSerializer().serializeToString(chartEl.querySelector('svg')); }
-function pngBlob(chartEl) {
+function pngBlob(str) {
   return new Promise((ok, no) => {
-    const svg = chartEl.querySelector('svg'), w = +svg.getAttribute('width'), h = +svg.getAttribute('height');
+    const m = str.match(/width="(\d+)" height="(\d+)"/), w = +m[1], h = +m[2];
     const img = new Image(); img.onload = () => { const c = document.createElement('canvas'); c.width = w * 3; c.height = h * 3; c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); c.toBlob(b => b ? ok(b) : no(new Error('PNG failed')), 'image/png'); };
-    img.onerror = () => no(new Error('PNG failed')); img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgString(chartEl));
+    img.onerror = () => no(new Error('PNG failed')); img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(str);
   });
+}
+// For a white background the chart is redrawn in the light theme on pure white, read out, and the screen version restored, all before the browser repaints.
+function exportSVG(id) {
+  if (S.expBg !== 'white') return svgString($('#' + id));
+  const keep = T, open = [...document.querySelectorAll('#out details')].map(d => d.open);
+  T = {...LIGHT, surface: '#ffffff'}; refresh(); const str = svgString($('#' + id));
+  T = keep; refresh(); document.querySelectorAll('#out details').forEach((d, i) => d.open = !!open[i]);
+  return str;
 }
 const csvQ = v => { v = String(v ?? ''); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
 const toCSV = rows => rows.map(r => r.map(csvQ).join(',')).join('\n') + '\n';
@@ -564,7 +572,7 @@ function refresh() {
     html += `<div style="margin-top:14px">${chartBox('Single time point', `Bar = mean${errName() ? ' ± ' + errName() : ''}; dots = individual ${unitWord(2)}`, 'di' + i, sel)}</div>`;
     html += `<details><summary>Table</summary><div class="tablewrap" style="margin-top:8px">${tableHTML(v, res, dates, day0, multi, unit)}</div></details></section>`;
   });
-  html += `<section class="panel"><h2>Export</h2><div class="row"><button class="btn" data-exp="sum">Summary CSV</button>${multi ? '<button class="btn" data-exp="audpc">AUDPC CSV</button>' : ''}<button class="btn" data-exp="copysum">Copy summary</button>${multi ? '<button class="btn" data-exp="copyaudpc">Copy AUDPC</button>' : ''}</div>
+  html += `<section class="panel"><h2>Export</h2><div class="row" style="margin-bottom:10px"><label class="field">Graph background for PNG and SVG<select data-expbg="1"><option value="screen" ${S.expBg === 'screen' ? 'selected' : ''}>As shown on screen</option><option value="white" ${S.expBg === 'white' ? 'selected' : ''}>White</option></select></label></div><div class="row"><button class="btn" data-exp="sum">Summary CSV</button>${multi ? '<button class="btn" data-exp="audpc">AUDPC CSV</button>' : ''}<button class="btn" data-exp="copysum">Copy summary</button>${multi ? '<button class="btn" data-exp="copyaudpc">Copy AUDPC</button>' : ''}</div>
     <p class="muted" style="margin-top:10px">AUDPC = Σ (y<sub>i</sub> + y<sub>i+1</sub>) / 2 × (t<sub>i+1</sub> − t<sub>i</sub>), with t in days. AUDPC per day is the area divided by the length of the rated period, which gives the average level over that period.</p></section>`;
   out.innerHTML = html;
   A.forEach(({v, res}, i) => drawPanel(i, v, res, dates, day0, multi));
@@ -640,12 +648,12 @@ $('#varChips').addEventListener('change', e => { const v = e.target.dataset.var;
 $('#condChips').addEventListener('change', e => { const c = e.target.dataset.cond; if (c == null) return; e.target.checked ? S.hidden.delete(c) : S.hidden.add(c); refresh(); });
 $('#allOn').addEventListener('click', () => { S.hidden = new Set(); refresh(); });
 $('#allOff').addEventListener('click', () => { S.hidden = new Set(ENC.keys()); refresh(); });
-$('#out').addEventListener('change', e => { const v = e.target.dataset.dist; if (v) { S.distDay[v] = e.target.value; refresh(); } });
+$('#out').addEventListener('change', e => { if (e.target.dataset.expbg) { S.expBg = e.target.value; return; } const v = e.target.dataset.dist; if (v) { S.distDay[v] = e.target.value; refresh(); } });
 $('#out').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || !LAST) return;
   const name = id => { const k = +id.slice(2), kind = {tc: 'progress', au: 'AUDPC', di: 'timepoint'}[id.slice(0, 2)]; return 'LeafRater_' + LAST.A[k].v + '_' + kind; };
-  if (b.dataset.svg) await saveFile(name(b.dataset.svg) + '.svg', svgString($('#' + b.dataset.svg)));
-  else if (b.dataset.png) { try { await saveFile(name(b.dataset.png) + '.png', await pngBlob($('#' + b.dataset.png))); } catch (err) { toast('PNG export failed here; use SVG.'); } }
+  if (b.dataset.svg) await saveFile(name(b.dataset.svg) + '.svg', exportSVG(b.dataset.svg));
+  else if (b.dataset.png) { try { await saveFile(name(b.dataset.png) + '.png', await pngBlob(exportSVG(b.dataset.png))); } catch (err) { toast('PNG export failed here; use SVG.'); } }
   else if (b.dataset.exp === 'sum') await saveFile('LeafRater_summary.csv', toCSV(summaryRows(LAST.A)));
   else if (b.dataset.exp === 'audpc') await saveFile('LeafRater_AUDPC.csv', toCSV(audpcRows(LAST.A)));
   else if (b.dataset.exp === 'copysum') await copyText(summaryRows(LAST.A).map(r => r.join('\t')).join('\n'));

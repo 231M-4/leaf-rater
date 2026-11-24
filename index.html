@@ -103,6 +103,15 @@ td.num,th.num{text-align:right;font-family:var(--mono);font-variant-numeric:tabu
 #busy .bar{width:180px;height:4px;background:var(--line);border-radius:2px;overflow:hidden}
 #busy .bar i{display:block;height:100%;width:0;background:var(--accent)}
 #toast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--ground);padding:10px 16px;border-radius:5px;font-size:14px;z-index:30;max-width:calc(100% - 32px);text-align:center}
+.leaf>span>b{font:600 12.5px var(--mono)}
+.idgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.idcard{border:1px solid var(--line);border-radius:5px;background:var(--surface);overflow:hidden;display:flex;flex-direction:column}
+.idcard img{width:100%;aspect-ratio:3/4;object-fit:contain;background:#0B0F0D;display:block}
+.idcard .in{padding:8px;display:flex;flex-direction:column;gap:6px;font:500 11.5px var(--mono);color:var(--ink2);overflow-wrap:anywhere}
+.idcard input{font-family:var(--mono);font-weight:600;padding:8px 9px}
+input.dup{border-color:var(--danger);box-shadow:inset 0 0 0 1px var(--danger)}
+.dupmsg{color:var(--danger)}
+.ids{font:500 12.5px var(--mono);overflow-wrap:anywhere}
 @media (max-width:420px){.stat .v{font-size:19px}.stat.total .v{font-size:22px}}
 </style>
 
@@ -125,7 +134,7 @@ td.num,th.num{text-align:right;font-family:var(--mono);font-variant-numeric:tabu
 <script>
 (() => {
 'use strict';
-const APP_VERSION = '0.6.1';
+const APP_VERSION = '0.7.0';
 const ENGINE = 'rf-pixel-16f';
 const MAXSIDE = 1400, MAXPX = 600000, F = 16, LF = 19;
 const CLS = [null, {name:'Healthy',rgb:[0,166,81],ov:[40,140,255],css:'var(--healthy)'}, {name:'Chlorotic',rgb:[255,212,0],ov:[200,60,255],css:'var(--chlor)'}, {name:'Necrotic',rgb:[215,38,61],ov:[255,40,70],css:'var(--necr)'}];
@@ -421,6 +430,25 @@ const saveC = () => DB.put('clfs', C);
 const saveS = () => DB.put('sessions', S);
 const clfId = (c, v) => `${c.id.slice(-6)}-rf-v${v}`;
 const cleanCode = c => c.trim().replace(/\s+/g, '_').replace(/[^A-Za-z0-9_.\-]/g, '');
+
+/* ---------- leaf IDs: one ID per physical leaf, so repeat ratings can be matched across dates ---------- */
+const cleanId = c => String(c ?? '').trim().replace(/\s+/g, '-').replace(/[^A-Za-z0-9_.\-]/g, '').toUpperCase();
+function incId(id) { const m = id.match(/^(.*?)(\d+)$/); return m ? m[1] + String(+m[2] + 1).padStart(m[2].length, '0') : id + '-2'; }
+let KNOWN = [], ALLIDS = [], RELATED = 0; // ordered ID lists of earlier sessions of the same experiment; every ID seen for this crop
+async function loadKnown() {
+  const mine = new Set(S.leafIds || []);
+  const others = (await DB.all('sessions')).filter(s => s.id !== S.id && s.crop === S.crop && s.leafIds && s.leafIds.length).sort((a, b) => b.created.localeCompare(a.created));
+  ALLIDS = [...new Set(others.flatMap(s => s.leafIds))].sort((a, b) => a.localeCompare(b, undefined, {numeric: true}));
+  const related = others.filter(s => s.leafIds.some(x => mine.has(x))); RELATED = related.length;
+  KNOWN = (related.length ? related : others.slice(0, 1)).map(s => s.leafIds);
+}
+function suggestNext(id, used) {
+  for (const list of KNOWN) { const i = list.indexOf(id); if (i >= 0) for (let j = i + 1; j < list.length; j++) if (!used.has(list[j])) return list[j]; }
+  let n = incId(id), k = 0; while (used.has(n) && k++ < 1000) n = incId(n); return n;
+}
+function stillToRate() { if (!RELATED) return []; const used = new Set(S.leafIds || []), out = []; for (const list of KNOWN) for (const x of list) if (!used.has(x) && !out.includes(x)) out.push(x); return out.sort((a, b) => a.localeCompare(b, undefined, {numeric: true})); }
+async function syncIds(s) { const L = (await DB.leavesOf(s.id)).filter(l => l.kind === 'rate' && l.leafId).sort((a, b) => a.time.localeCompare(b.time)); s.leafIds = [...new Set(L.map(l => l.leafId))]; await DB.put('sessions', s); }
+const idList = () => `<datalist id="knownids">${ALLIDS.map(x => `<option value="${esc(x)}">`).join('')}</datalist>`;
 function currentClf() { return E && E.mode === 'train' ? C.clf : (S ? S.clf : null); }
 function currentLeafClf() { return E && E.mode === 'train' ? (C.leafClf || null) : (S ? S.leafClf || null : null); }
 function leafDefaults(c) { if (!c.leafSamples) c.leafSamples = emptySamples(); if (!c.leafPending) c.leafPending = emptySamples(); if (c.leafClf === undefined) c.leafClf = null; return c; }
@@ -552,7 +580,8 @@ async function viewSession() {
   const all = (await DB.leavesOf(S.id)).sort((a, b) => a.time.localeCompare(b.time)), leaves = all.filter(l => l.kind === 'rate'), refs = all.filter(l => l.kind === 'reference');
   setTop(S.name, S.clfRef ? 'clf v' + S.clfRef.version : 'no classifier', () => viewHome('rate'));
   const code = S.lastCode || '', next = (S.counters[code] || 0) + 1;
-  let html = '';
+  await loadKnown(); const todo = stillToRate(), lid = S.nextLeafId || '';
+  let html = idList();
   if (!S.clfRef) html += `<div class="note">This session has no locked classifier attached. Create a new session from a locked classifier to rate.</div>`;
   const refWarn = refs.some(r => r.pct.dis > 2);
   html += `<section class="panel"><p class="eyebrow">${esc(S.crop)} · ${S.clfRef ? esc(S.clfRef.name) + ' · ' + esc(S.clfRef.clfId) : ''}</p>
@@ -562,8 +591,11 @@ async function viewSession() {
         ${refWarn ? `<div class="note">A control leaf reads above 2 % diseased. Today's light or leaves may not match what the classifier learned; consider training a new version before rating.</div>` : ''}
         <div class="row"><button class="btn ${refs.length ? '' : 'primary'}" data-act="cam" data-kind="ref" ${S.clfRef ? '' : 'disabled'}>${refs.length ? 'Add another control' : 'Photograph control leaf'}</button>${refs.length ? '' : '<span class="muted">or skip and rate directly</span>'}</div></div></div>
       <div class="step"><span class="n"></span><div class="body"><b>Rate leaves</b>
-        <label class="field">Treatment or condition code<input class="code" type="text" id="code" value="${esc(code)}" placeholder="e.g. T3-R2" autocapitalize="characters" autocomplete="off"></label>
-        <p class="muted" id="nextid">${code ? 'Next image: <b style="font-family:var(--mono)">' + esc(code) + '-' + pad3(next) + '</b>' : 'Enter a code; images are numbered within each code.'}</p>
+        <div class="row"><label class="field">Treatment or condition code<input class="code" type="text" id="code" value="${esc(code)}" placeholder="e.g. T3-R2" autocapitalize="characters" autocomplete="off"></label>
+        <label class="field">Leaf ID<input class="code" type="text" id="leafid" value="${esc(lid)}" placeholder="e.g. A1 (label on the dish)" autocapitalize="characters" autocomplete="off" list="knownids"></label></div>
+        <p class="muted" id="nextid"></p>
+        ${todo.length ? `<p class="muted" style="font-size:13px">Rated in an earlier session but not yet in this one (${todo.length}): <span class="ids">${todo.slice(0, 40).map(esc).join(' · ')}${todo.length > 40 ? ' …' : ''}</span></p>` : ''}
+        <span class="muted" style="font-size:13px">The leaf ID names the physical leaf, such as the label on its dish or tag, and stays the same at every rating date so the Grapher can follow each leaf over time. It moves on to the next ID after each save; a batch gets IDs in file order, which you check before saving.</span>
         <div class="row"><button class="btn primary" data-act="cam" data-kind="rate" ${S.clfRef ? '' : 'disabled'}>Photograph leaf</button><button class="btn" data-act="lib" data-kind="rate" ${S.clfRef ? '' : 'disabled'}>Choose one photo</button><button class="btn" data-act="batch" ${S.clfRef ? '' : 'disabled'}>Import a batch</button></div>
         <span class="muted" style="font-size:13px">A batch is rated automatically under the code above, in file-name order. Open any leaf afterwards to check or correct it. Long leaves such as corn or wheat: shoot them with your camera's <b>Pano</b> mode along the leaf, then use “Choose one photo”; wide images are turned upright automatically.</span>
         <button class="btn quiet" data-act="synth" data-kind="rate" style="align-self:flex-start" ${S.clfRef ? '' : 'disabled'}>No specimen at hand? Load a synthetic diseased leaf</button></div></div>
@@ -575,10 +607,13 @@ async function viewSession() {
       <div class="row"><button class="btn" data-act="csv">Export CSV</button><button class="btn" data-act="zip">Export session ZIP</button></div>
       <p class="muted" style="font-size:13px">The ZIP holds the CSV, every mask, kept images as matched image and mask pairs for training, flagged originals and the classifier file.</p></section>`;
   }
-  if (all.length) html += `<section class="stack"><h2>Leaves (${all.length})</h2><div class="leaves">${all.slice().reverse().map(l => `<button class="leaf" data-act="reopen" data-id="${l.id}"><img alt="" src="${l.thumb}">${l.flags && l.flags.length ? '<span class="flag">check</span>' : ''}<span><span>${esc(l.imageId)}</span><span>${fmt(l.pct.dis)}%${l.corrected ? ' ✎' : ''}</span></span></button>`).join('')}</div></section>`;
+  if (all.length) html += `<section class="stack"><div class="row" style="justify-content:space-between"><h2>Leaves (${all.length})</h2>${leaves.length ? '<button class="btn quiet" data-act="editids">Edit leaf IDs</button>' : ''}</div><div class="leaves">${all.slice().reverse().map(l => `<button class="leaf" data-act="reopen" data-id="${l.id}"><img alt="" src="${l.thumb}">${l.flags && l.flags.length ? '<span class="flag">check</span>' : ''}<span>${l.kind === 'rate' ? (l.leafId ? `<b>${esc(l.leafId)}</b>` : '<b class="dupmsg">no leaf ID</b>') : ''}<span>${esc(l.imageId)}</span><span>${fmt(l.pct.dis)}%${l.corrected ? ' ✎' : ''}</span></span></button>`).join('')}</div></section>`;
   html += `<section class="row" style="margin-top:8px"><button class="btn quiet danger" data-act="delsess">Delete session</button></section>`;
   $('#view').innerHTML = html;
-  const ci = $('#code'); if (ci) ci.addEventListener('input', () => { const c = cleanCode(ci.value); $('#nextid').innerHTML = c ? 'Next image: <b style="font-family:var(--mono)">' + esc(c) + '-' + pad3((S.counters[c] || 0) + 1) + '</b>' : 'Enter a code; images are numbered within each code.'; });
+  const ci = $('#code'), li = $('#leafid');
+  const upd = () => { const c = cleanCode(ci.value), id = cleanId(li.value), used = new Set(S.leafIds || []);
+    $('#nextid').innerHTML = (c ? 'Next image: <b style="font-family:var(--mono)">' + esc(c) + '-' + pad3((S.counters[c] || 0) + 1) + '</b>' : 'Enter a code; images are numbered within each code.') + (id ? (used.has(id) ? ` <span class="dupmsg">Leaf ${esc(id)} is already rated in this session.</span>` : ` Leaf <b style="font-family:var(--mono)">${esc(id)}</b>.`) : ' Enter the leaf ID of the next leaf.'); };
+  if (ci && li) { ci.addEventListener('input', upd); li.addEventListener('input', upd); li.addEventListener('change', () => { S.nextLeafId = cleanId(li.value); saveS(); }); upd(); }
 }
 
 /* ---------- analysis (no UI) ---------- */
@@ -601,7 +636,7 @@ async function maskPng(A) { const c = mkCanvas(A.w, A.h), g = c.getContext('2d')
 function thumbOf(A) { const s = 160 / Math.max(A.w, A.h), c = mkCanvas(Math.round(A.w * s), Math.round(A.h * s)), g = c.getContext('2d'); g.drawImage(A.base, 0, 0, c.width, c.height); g.drawImage(overlayCanvas(A), 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', .7); }
 async function buildRecord(A, opts) {
   const counts = countOf(A.labels), rec = opts.rec || {id: uid(), sid: opts.sid, kind: opts.kind, code: opts.code, no: opts.no, imageId: opts.code + '-' + pad3(opts.no), time: new Date().toISOString(), clfVersion: opts.clfVersion, clfId: opts.clfId, w: A.w, h: A.h, autoCounts: A.auto || counts, img: null, orig: null, flags: A.warn || [], segMethod: A.segMethod || 'colour'};
-  rec.counts = counts; rec.pct = pcts(counts); rec.corrected = !!A.corrected; rec.mask = await maskPng(A); rec.thumb = thumbOf(A); rec.notes = opts.notes ?? rec.notes ?? '';
+  rec.counts = counts; rec.pct = pcts(counts); rec.corrected = !!A.corrected; rec.mask = await maskPng(A); rec.thumb = thumbOf(A); rec.notes = opts.notes ?? rec.notes ?? ''; if (opts.leafId !== undefined) rec.leafId = opts.leafId; else if (rec.leafId === undefined) rec.leafId = '';
   if (!opts.rec && opts.keep) rec.img = await (await toBlob(A.base, 'image/jpeg', .88)).arrayBuffer();
   if (opts.keepOrig && !rec.orig && A.orig) rec.orig = {buf: await A.orig.arrayBuffer(), name: A.origName || 'image.jpg', type: A.orig.type || 'image/jpeg'}; if (opts.keepOrig === false) rec.orig = null;
   await DB.put('leaves', rec); return rec;
@@ -611,11 +646,11 @@ async function buildRecord(A, opts) {
 async function openImage(source, kind) {
   try {
     const mode = (kind === 'trainref' || kind === 'calib') ? 'train' : 'rate';
-    if (kind === 'rate') { const c = cleanCode($('#code') ? $('#code').value : S.lastCode); if (!c) { toast('Enter a treatment code first.'); return; } S.lastCode = c; await saveS(); }
+    if (kind === 'rate') { const c = cleanCode($('#code') ? $('#code').value : S.lastCode); if (!c) { toast('Enter a treatment code first.'); return; } const id = cleanId($('#leafid') ? $('#leafid').value : S.nextLeafId); if (!id) { toast('Enter a leaf ID first.'); return; } S.lastCode = c; S.nextLeafId = id; await saveS(); }
     busy('Reading image…', .05); await tick();
     let blob = source; if (source instanceof HTMLCanvasElement) blob = await toBlob(source, 'image/jpeg', .92);
     const A = await analyze(blob, kind === 'trainref' ? null : (mode === 'train' ? C.clf : S.clf), false, mode === 'train' ? C.leafClf : S.leafClf);
-    E = Object.assign(A, {mode, kind, ltrain: mode === 'train' ? new Uint8Array(A.w * A.h) : null, corrLeaf: [[], []], train: kind === 'calib' ? new Uint8Array(A.w * A.h) : null, tool: kind === 'trainref' ? 'leaf' : 'c2', size: 10, zoom: 1, undo: [], orig: blob, origName: source.name || 'image.jpg', corrected: false, rec: null, auto: countOf(A.labels), notes: '', keepOrig: false, corrPix: [[], [], []]});
+    E = Object.assign(A, {leafId: kind === 'rate' ? S.nextLeafId : '', mode, kind, ltrain: mode === 'train' ? new Uint8Array(A.w * A.h) : null, corrLeaf: [[], []], train: kind === 'calib' ? new Uint8Array(A.w * A.h) : null, tool: kind === 'trainref' ? 'leaf' : 'c2', size: 10, zoom: 1, undo: [], orig: blob, origName: source.name || 'image.jpg', corrected: false, rec: null, auto: countOf(A.labels), notes: '', keepOrig: false, corrPix: [[], [], []]});
     idle(); viewEditor();
   } catch (err) { idle(); toast(err && err.message ? err.message : 'The image could not be processed.'); }
 }
@@ -627,7 +662,7 @@ async function reopenLeaf(id) {
   const mb = await decode(new Blob([L.mask], {type: 'image/png'})), mc = mkCanvas(w, h), mg = mc.getContext('2d'); mg.drawImage(mb, 0, 0); const md = mg.getImageData(0, 0, w, h).data;
   const labels = new Uint8Array(w * h), leaf = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) { const r = md[i * 4], gg = md[i * 4 + 1]; const c = (r < 60 && gg < 60) ? 0 : (r < 100 ? 1 : (gg > 120 ? 2 : 3)); labels[i] = c; leaf[i] = c ? 1 : 0; }
-  E = {mode: 'rate', kind: L.kind === 'reference' ? 'ref' : 'rate', w, h, base, feat, leaf, labels, train: null, tool: 'c2', size: 10, zoom: 1, undo: [], warn: (L.flags || []).concat(L.img ? [] : ['The photo was not kept for this leaf, so only the mask is shown.']), orig: null, corrected: L.corrected, auto: L.autoCounts, notes: L.notes || '', keepOrig: !!L.orig, rec: L, noImg: !L.img, corrPix: [[], [], []], corrLeaf: [[], []], ltrain: null, bg: feat ? borderBg(feat, w, h) : null, segMethod: L.segMethod};
+  E = {leafId: L.leafId || '', mode: 'rate', kind: L.kind === 'reference' ? 'ref' : 'rate', w, h, base, feat, leaf, labels, train: null, tool: 'c2', size: 10, zoom: 1, undo: [], warn: (L.flags || []).concat(L.img ? [] : ['The photo was not kept for this leaf, so only the mask is shown.']), orig: null, corrected: L.corrected, auto: L.autoCounts, notes: L.notes || '', keepOrig: !!L.orig, rec: L, noImg: !L.img, corrPix: [[], [], []], corrLeaf: [[], []], ltrain: null, bg: feat ? borderBg(feat, w, h) : null, segMethod: L.segMethod};
   idle(); viewEditor();
 }
 
@@ -635,18 +670,52 @@ async function reopenLeaf(id) {
 async function runBatch(files) {
   const code = cleanCode($('#code').value); if (!code) { toast('Enter a treatment code first.'); return; }
   S.lastCode = code; const list = [...files].sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true})); let done = 0, flagged = 0, failed = 0;
+  let id = cleanId($('#leafid') ? $('#leafid').value : ''); const used = new Set(S.leafIds || []), made = [];
   for (const f of list) {
     busy(`Rating ${done + 1} of ${list.length}: ${f.name}`, done / list.length); await tick();
-    try { const A = await analyze(f, S.clf, true, S.leafClf); A.orig = f; A.origName = f.name; const no = (S.counters[code] || 0) + 1; await buildRecord(A, {sid: S.id, kind: 'rate', code, no, clfVersion: S.clfRef.version, clfId: S.clfRef.clfId, keep: S.keep, notes: 'batch: ' + f.name}); S.counters[code] = no; if (A.warn.length) flagged++; done++; await saveS(); }
+    try { const A = await analyze(f, S.clf, true, S.leafClf); A.orig = f; A.origName = f.name; const no = (S.counters[code] || 0) + 1; const rec = await buildRecord(A, {sid: S.id, kind: 'rate', code, no, clfVersion: S.clfRef.version, clfId: S.clfRef.clfId, keep: S.keep, notes: 'batch: ' + f.name, leafId: id}); made.push(rec.id); S.counters[code] = no; if (id) { used.add(id); id = suggestNext(id, used); } if (A.warn.length) flagged++; done++; await saveS(); }
     catch (e) { failed++; console.error(e); }
   }
-  idle(); toast(`${done} leaves rated under ${code}${flagged ? ', ' + flagged + ' flagged to check' : ''}${failed ? ', ' + failed + ' could not be read' : ''}.`); viewSession();
+  if (id) S.nextLeafId = id; await syncIds(S);
+  idle(); toast(`${done} leaves rated under ${code}${flagged ? ', ' + flagged + ' flagged to check' : ''}${failed ? ', ' + failed + ' could not be read' : ''}. Check the leaf IDs, then save.`);
+  if (made.length) viewIds(made, true); else viewSession();
+}
+
+/* ---------- leaf ID review (after a batch, or any time from the session) ---------- */
+let idUrls = [];
+function dropIdUrls() { for (const u of idUrls) URL.revokeObjectURL(u); idUrls = []; }
+async function viewIds(only, fromBatch) {
+  E = null; await loadKnown();
+  const all = (await DB.leavesOf(S.id)).filter(l => l.kind === 'rate').sort((a, b) => a.time.localeCompare(b.time));
+  const shown = only ? all.filter(l => only.includes(l.id)) : all, others = all.filter(l => !shown.includes(l));
+  dropIdUrls();
+  setTop('Leaf IDs', shown.length + (shown.length === 1 ? ' leaf' : ' leaves'), () => { dropIdUrls(); viewSession(); });
+  const src = l => { if (l.img) { const u = URL.createObjectURL(new Blob([l.img], {type: 'image/jpeg'})); idUrls.push(u); return u; } return l.thumb; };
+  $('#view').innerHTML = idList() + `<section class="panel"><p>${fromBatch ? 'The batch was given leaf IDs in file-name order, starting from the ID you entered. ' : ''}Check that each photo has the ID of its leaf: the ID written on its dish, tag or label. Use the same ID for the same leaf at every date. Photos are in rating order.</p>
+    <div class="row"><button class="btn" data-act="idfill">Number down from the first ID</button></div><p class="muted" id="iddup" style="font-size:13px"></p></section>
+    <div class="idgrid">${shown.map(l => `<div class="idcard"><img alt="" src="${src(l)}"><div class="in"><span>${esc(l.imageId)} · ${fmt(l.pct.dis)}%${l.notes ? ' · ' + esc(l.notes.replace(/^batch: /, '')) : ''}</span><input type="text" class="leafid" data-id="${l.id}" value="${esc(l.leafId || '')}" placeholder="Leaf ID" autocapitalize="characters" autocomplete="off" list="knownids" aria-label="Leaf ID for ${esc(l.imageId)}"></div></div>`).join('')}</div>`;
+  setActions(`<button class="btn" data-act="idcancel">${fromBatch ? 'Keep as is' : 'Cancel'}</button><button class="btn primary" data-act="idsave">Save leaf IDs</button>`);
+  const fixed = others.map(l => l.leafId).filter(Boolean);
+  const check = () => { const ins = [...document.querySelectorAll('input.leafid')], cnt = {}; for (const x of fixed) cnt[x] = (cnt[x] || 0) + 1; for (const i of ins) { const v = cleanId(i.value); if (v) cnt[v] = (cnt[v] || 0) + 1; }
+    let dups = new Set(), blank = 0; for (const i of ins) { const v = cleanId(i.value); i.classList.toggle('dup', !!v && cnt[v] > 1); if (v && cnt[v] > 1) dups.add(v); if (!v) blank++; }
+    $('#iddup').innerHTML = (dups.size ? `<span class="dupmsg">Used more than once in this session: ${[...dups].map(esc).join(', ')}.</span> ` : '') + (blank ? `${blank} without a leaf ID; the Grapher can only follow these by rating order.` : ''); return dups.size; };
+  $('#view').oninput = e => { if (e.target.classList && e.target.classList.contains('leafid')) check(); };
+  viewIds.check = check; check();
+}
+function idFill() {
+  const ins = [...document.querySelectorAll('input.leafid')]; if (!ins.length) return; let id = cleanId(ins[0].value); if (!id) { toast('Type the first ID, then number down.'); ins[0].focus(); return; }
+  const used = new Set(); for (const i of ins) { i.value = id; used.add(id); id = suggestNext(id, used); } viewIds.check();
+}
+async function idSave(btn) {
+  if (viewIds.check() && !twoTap('idsave', btn, 'IDs repeat: tap again to save')) return;
+  let n = 0; for (const i of document.querySelectorAll('input.leafid')) { const v = cleanId(i.value), L = await DB.get('leaves', i.dataset.id); if (L && (L.leafId || '') !== v) { L.leafId = v; await DB.put('leaves', L); n++; } }
+  await syncIds(S); dropIdUrls(); toast(n ? `${n} leaf ID${n > 1 ? 's' : ''} saved.` : 'No changes.'); viewSession();
 }
 
 /* ---------- editor ---------- */
 function viewEditor() {
   const k = E.kind, train = E.mode === 'train';
-  const ttl = k === 'trainref' ? 'Reference leaf' : k === 'calib' ? 'Teach symptoms' : k === 'ref' ? (E.rec ? E.rec.imageId : 'Control leaf') : (E.rec ? E.rec.imageId : S.lastCode + '-' + pad3((S.counters[S.lastCode] || 0) + 1));
+  const ttl = k === 'trainref' ? 'Reference leaf' : k === 'calib' ? 'Teach symptoms' : k === 'ref' ? (E.rec ? E.rec.imageId : 'Control leaf') : (E.rec ? E.rec.imageId : S.lastCode + '-' + pad3((S.counters[S.lastCode] || 0) + 1)) + (k === 'rate' && E.leafId ? ' · ' + E.leafId : '');
   setTop(ttl, train ? (k === 'trainref' ? (C.leafClf ? 'leaf model' : 'colour contrast') : (C.clf ? 'draft trained' : 'untrained')) : 'clf v' + (E.rec ? E.rec.clfVersion : S.clfRef.version), () => train ? viewClf() : viewSession());
   const tools = [];
   if (k !== 'trainref') tools.push(['c1', 'Healthy', CLS[1].css], ['c2', 'Chlorotic', CLS[2].css], ['c3', 'Necrotic', CLS[3].css]);
@@ -660,7 +729,7 @@ function viewEditor() {
     <p class="muted" style="font-size:13.5px">${hint}</p>
     <div class="tools" role="toolbar" aria-label="Brushes">${tools.map(t => `<button class="tool" data-tool="${t[0]}" aria-pressed="${E.tool === t[0]}">${t[2] ? `<i class="sw" style="background:${t[2]};margin:0"></i>` : ''}${t[1]}</button>`).join('')}</div>
     <div class="ctrl"><label>Brush size <input type="range" id="size" min="2" max="40" value="${E.size}"></label></div>
-    ${!train ? `<div class="panel"><label class="check"><input type="checkbox" id="keepOrig" ${E.keepOrig ? 'checked' : ''} ${E.orig || E.keepOrig ? '' : 'disabled'}><span><b>Keep the full-resolution original</b> for publication or presentation. It is added to the session ZIP.</span></label><label class="field">Note (optional)<input type="text" id="notes" value="${esc(E.notes)}" placeholder="e.g. lower canopy, leaf curled"></label>${E.rec ? `<button class="btn quiet danger" data-act="delleaf" style="align-self:flex-start">Delete this rating</button>` : ''}</div>` : ''}`;
+    ${!train ? `<div class="panel">${k === 'rate' ? `<label class="field">Leaf ID<input class="code" type="text" id="leafidE" value="${esc(E.leafId)}" placeholder="e.g. A1" autocapitalize="characters" autocomplete="off" list="knownids"></label>${idList()}` : ''}<label class="check"><input type="checkbox" id="keepOrig" ${E.keepOrig ? 'checked' : ''} ${E.orig || E.keepOrig ? '' : 'disabled'}><span><b>Keep the full-resolution original</b> for publication or presentation. It is added to the session ZIP.</span></label><label class="field">Note (optional)<input type="text" id="notes" value="${esc(E.notes)}" placeholder="e.g. lower canopy, leaf curled"></label>${E.rec ? `<button class="btn quiet danger" data-act="delleaf" style="align-self:flex-start">Delete this rating</button>` : ''}</div>` : ''}`;
   const cb = $('#cvBase'), co = $('#cvOv'); cb.width = co.width = E.w; cb.height = co.height = E.h; cb.getContext('2d').drawImage(E.base, 0, 0);
   E.og = co.getContext('2d'); E.ov = E.og.createImageData(E.w, E.h); paintOverlay(0, 0, E.w, E.h); co.style.opacity = E.noImg ? 1 : .7; setTool(E.tool); updateStats();
   $('#size').addEventListener('input', e => E.size = +e.target.value);
@@ -816,20 +885,28 @@ async function actConfirmRef() {
 async function lockClf() { leafDefaults(C); C.leafSamples = concat(C.leafSamples, C.leafPending); C.leafPending = emptySamples(); C.samples = concat(C.samples, C.pending); C.pending = emptySamples(); C.version++; C.locked = true; await saveC(); toast('Classifier v' + C.version + ' locked.'); viewClf(); }
 
 /* ---------- rating actions ---------- */
-async function actSaveRating() {
-  busy('Saving…', .5); await tick();
+async function actSaveRating(btn) {
   const isRef = E.kind === 'ref', code = E.rec ? E.rec.code : (isRef ? 'REF' : S.lastCode), no = E.rec ? E.rec.no : (S.counters[code] || 0) + 1;
-  const rec = await buildRecord(E, {rec: E.rec, sid: S.id, kind: isRef ? 'reference' : 'rate', code, no, clfVersion: S.clfRef.version, clfId: S.clfRef.clfId, keep: S.keep, notes: $('#notes') ? $('#notes').value.trim() : '', keepOrig: !!($('#keepOrig') && $('#keepOrig').checked)});
+  let leafId;
+  if (!isRef) {
+    leafId = cleanId($('#leafidE') ? $('#leafidE').value : E.leafId);
+    if (!leafId && !(E.rec && !E.rec.leafId)) { toast('Enter a leaf ID.'); if ($('#leafidE')) $('#leafidE').focus(); return; }
+    const clash = leafId && (await DB.leavesOf(S.id)).some(l => l.kind === 'rate' && l.leafId === leafId && (!E.rec || l.id !== E.rec.id));
+    if (clash && !twoTap('saverating', btn, `${leafId} is already rated here: tap again to save`)) return;
+  }
+  busy('Saving…', .5); await tick();
+  const rec = await buildRecord(E, {rec: E.rec, sid: S.id, kind: isRef ? 'reference' : 'rate', code, no, clfVersion: S.clfRef.version, clfId: S.clfRef.clfId, keep: S.keep, notes: $('#notes') ? $('#notes').value.trim() : '', keepOrig: !!($('#keepOrig') && $('#keepOrig').checked), leafId});
   if (!E.rec) S.counters[code] = no;
+  if (!isRef) { await syncIds(S); if (!E.rec && leafId) S.nextLeafId = suggestNext(leafId, new Set(S.leafIds)); }
   await saveS();
   if (E.feat && E.bg && E.corrLeaf && E.corrLeaf.some(a => a.length)) { const c = await DB.get('clfs', S.clfRef.id); if (c) { leafDefaults(c); c.leafPending = concat(c.leafPending, ...E.corrLeaf.map((a, k) => gatherLeaf(E.feat, a.filter(i => E.leaf[i] === k), k, 300, E.bg))); await DB.put('clfs', c); } }
   if (E.feat && E.corrPix.some(a => a.length)) { const c = await DB.get('clfs', S.clfRef.id); if (c) { c.pending = concat(c.pending, ...E.corrPix.map((a, k) => gather(E.feat, a.filter(i => E.labels[i] === k + 1), k, 200))); await DB.put('clfs', c); } }
-  idle(); toast(`${rec.imageId}: ${fmt(rec.pct.dis)}% diseased`); viewSession();
+  idle(); toast(`${rec.leafId ? rec.leafId + ' (' + rec.imageId + ')' : rec.imageId}: ${fmt(rec.pct.dis)}% diseased`); viewSession();
 }
 function csvOf(leaves) {
-  const H = ['session', 'crop', 'rater', 'datetime', 'treatment_code', 'leaf_no', 'image_id', 'leaf_px', 'healthy_px', 'chlorotic_px', 'necrotic_px', 'pct_chlorotic', 'pct_necrotic', 'pct_diseased', 'auto_pct_diseased', 'manually_corrected', 'classifier_id', 'engine', 'app_version', 'analysis_width_px', 'analysis_height_px', 'working_image_kept', 'original_kept', 'leaf_detection', 'flags', 'notes'];
+  const H = ['session', 'crop', 'rater', 'datetime', 'treatment_code', 'leaf_no', 'leaf_id', 'image_id', 'leaf_px', 'healthy_px', 'chlorotic_px', 'necrotic_px', 'pct_chlorotic', 'pct_necrotic', 'pct_diseased', 'auto_pct_diseased', 'manually_corrected', 'classifier_id', 'engine', 'app_version', 'analysis_width_px', 'analysis_height_px', 'working_image_kept', 'original_kept', 'leaf_detection', 'flags', 'notes'];
   const q = v => { v = String(v ?? ''); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-  const rows = leaves.map(l => { const a = l.autoCounts ? pcts(l.autoCounts).dis : l.pct.dis; return [S.name, S.crop, S.rater, l.time, l.code, l.no, l.imageId, l.pct.leaf, l.counts[1], l.counts[2], l.counts[3], l.pct.chl.toFixed(2), l.pct.nec.toFixed(2), l.pct.dis.toFixed(2), a.toFixed(2), l.corrected ? 'yes' : 'no', l.clfId, ENGINE, APP_VERSION, l.w, l.h, l.img ? 'yes' : 'no', l.orig ? 'yes' : 'no', l.segMethod || 'colour', (l.flags || []).join('; '), l.notes || ''].map(q).join(','); });
+  const rows = leaves.map(l => { const a = l.autoCounts ? pcts(l.autoCounts).dis : l.pct.dis; return [S.name, S.crop, S.rater, l.time, l.code, l.no, l.leafId || '', l.imageId, l.pct.leaf, l.counts[1], l.counts[2], l.counts[3], l.pct.chl.toFixed(2), l.pct.nec.toFixed(2), l.pct.dis.toFixed(2), a.toFixed(2), l.corrected ? 'yes' : 'no', l.clfId, ENGINE, APP_VERSION, l.w, l.h, l.img ? 'yes' : 'no', l.orig ? 'yes' : 'no', l.segMethod || 'colour', (l.flags || []).join('; '), l.notes || ''].map(q).join(','); });
   return '﻿' + H.join(',') + '\n' + rows.join('\n') + '\n';
 }
 const stem = s => s.replace(/[^A-Za-z0-9_\-]+/g, '_').replace(/^_+|_+$/g, '') || 'export';
@@ -845,7 +922,7 @@ async function actZip() {
   const all = (await DB.leavesOf(S.id)).sort(byCode), enc = new TextEncoder(), files = [];
   files.push({name: 'ratings.csv', data: enc.encode(csvOf(all))}); leafFiles(all, files);
   files.push({name: 'classifier.json', data: enc.encode(JSON.stringify(serClf({id: S.clfRef.id, name: S.clfRef.name, crop: S.crop}, S.clfRef.version, S.clf, S.leafClf)))});
-  files.push({name: 'session.json', data: enc.encode(JSON.stringify({id: S.id, name: S.name, crop: S.crop, rater: S.rater, created: S.created, keep: S.keep, lastCode: S.lastCode, counters: S.counters, app_version: APP_VERSION, engine: ENGINE, classifier: S.clfRef, analysis_max_side_px: MAXSIDE, mask_legend: LEGEND, features: FEATNAMES, leaves: all.map(leafMeta)}, null, 1))});
+  files.push({name: 'session.json', data: enc.encode(JSON.stringify({id: S.id, name: S.name, crop: S.crop, rater: S.rater, created: S.created, keep: S.keep, lastCode: S.lastCode, counters: S.counters, nextLeafId: S.nextLeafId || '', leafIds: S.leafIds || [], app_version: APP_VERSION, engine: ENGINE, classifier: S.clfRef, analysis_max_side_px: MAXSIDE, mask_legend: LEGEND, features: FEATNAMES, leaves: all.map(leafMeta)}, null, 1))});
   const blob = makeZip(files); idle(); await saveFile(stem(S.name) + '.zip', blob);
 }
 async function actClfZip() {
@@ -857,7 +934,7 @@ async function actClfZip() {
   const blob = makeZip(files); idle(); await saveFile(stem(C.name) + '-classifier.zip', blob);
 }
 
-const leafMeta = l => ({segMethod: l.segMethod || 'colour', id: l.id, kind: l.kind, code: l.code, no: l.no, imageId: l.imageId, time: l.time, clfVersion: l.clfVersion, clfId: l.clfId, w: l.w, h: l.h, counts: l.counts, autoCounts: l.autoCounts, corrected: l.corrected, notes: l.notes || '', flags: l.flags || [], origName: l.orig ? l.orig.name : null, origType: l.orig ? l.orig.type : null});
+const leafMeta = l => ({segMethod: l.segMethod || 'colour', id: l.id, leafId: l.leafId || '', kind: l.kind, code: l.code, no: l.no, imageId: l.imageId, time: l.time, clfVersion: l.clfVersion, clfId: l.clfId, w: l.w, h: l.h, counts: l.counts, autoCounts: l.autoCounts, corrected: l.corrected, notes: l.notes || '', flags: l.flags || [], origName: l.orig ? l.orig.name : null, origType: l.orig ? l.orig.type : null});
 const zSamples = (z, a, b) => { const X = z[a], y = z[b]; return X && y && y.length ? {X: new Float32Array(X.buffer.slice(X.byteOffset, X.byteOffset + X.byteLength)), y: new Uint8Array(y)} : emptySamples(); };
 function deserClf(j) { if (!j || !j.trees) return null; return {engine: j.engine || ENGINE, F: j.F || F, trees: j.trees.map(t => ({f: Int8Array.from(t.f), t: Float32Array.from(t.t), l: Int32Array.from(t.l), r: Int32Array.from(t.r), p: Float32Array.from(t.p)})), trainedAt: j.trainedAt, counts: j.counts}; }
 async function rebuildLeaves(z, sid, metas) {
@@ -889,11 +966,11 @@ async function importZip(file) {
       await DB.put('clfs', rec); idle(); toast(`${existing ? 'Updated' : 'Imported'} classifier “${rec.name}”.`); viewHome('train');
     } else if (sess) {
       if (!sess.id) throw new Error('This session ZIP predates import support; export it again from the device it lives on.');
-      const rec = {id: sess.id, name: sess.name, crop: sess.crop, rater: sess.rater, created: sess.created, keep: sess.keep, lastCode: sess.lastCode || '', counters: sess.counters || {}, app: APP_VERSION, clfRef: sess.classifier, clf: deserClf(zJson(z, 'classifier.json'))}; { const cj = zJson(z, 'classifier.json'); rec.leafClf = cj && cj.leaf ? deserClf(cj.leaf) : null; }
+      const rec = {id: sess.id, name: sess.name, crop: sess.crop, rater: sess.rater, created: sess.created, keep: sess.keep, lastCode: sess.lastCode || '', counters: sess.counters || {}, nextLeafId: sess.nextLeafId || '', app: APP_VERSION, clfRef: sess.classifier, clf: deserClf(zJson(z, 'classifier.json'))}; { const cj = zJson(z, 'classifier.json'); rec.leafClf = cj && cj.leaf ? deserClf(cj.leaf) : null; }
       busy('Restoring leaves…', .6); await tick();
       const existing = await DB.get('sessions', rec.id); if (existing) for (const l of await DB.leavesOf(rec.id)) await DB.del('leaves', l.id);
       for (const l of await rebuildLeaves(z, rec.id, sess.leaves || [])) await DB.put('leaves', l);
-      await DB.put('sessions', rec); idle(); toast(`${existing ? 'Updated' : 'Imported'} session “${rec.name}”.`); viewHome('rate');
+      await DB.put('sessions', rec); await syncIds(rec); idle(); toast(`${existing ? 'Updated' : 'Imported'} session “${rec.name}”.`); viewHome('rate');
     } else throw new Error('No Leaf Rater classifier or session found in this ZIP.');
   } catch (err) { idle(); toast(err.message || 'Import failed.'); }
 }
@@ -912,7 +989,7 @@ document.addEventListener('click', async e => {
     else if (act === 'newclf') viewNewClf();
     else if (act === 'createclf') await createClf();
     else if (act === 'openclf') { C = await DB.get('clfs', b.dataset.id); if (C) viewClf(); }
-    else if (act === 'cam' || act === 'lib') { pendingKind = b.dataset.kind; if (pendingKind === 'rate' && !cleanCode($('#code').value)) { toast('Enter a treatment code first.'); $('#code').focus(); return; } const inp = $(act === 'cam' ? '#camInput' : '#libInput'); inp.value = ''; inp.click(); }
+    else if (act === 'cam' || act === 'lib') { pendingKind = b.dataset.kind; if (pendingKind === 'rate' && !cleanCode($('#code').value)) { toast('Enter a treatment code first.'); $('#code').focus(); return; } if (pendingKind === 'rate' && !cleanId($('#leafid').value)) { toast('Enter a leaf ID first.'); $('#leafid').focus(); return; } if (pendingKind === 'rate') { S.nextLeafId = cleanId($('#leafid').value); await saveS(); } const inp = $(act === 'cam' ? '#camInput' : '#libInput'); inp.value = ''; inp.click(); }
     else if (act === 'batch') { if (!cleanCode($('#code').value)) { toast('Enter a treatment code first.'); $('#code').focus(); return; } const inp = $('#batchInput'); inp.value = ''; inp.click(); }
     else if (act === 'synth') await openImage(syntheticLeaf(b.dataset.kind !== 'trainref'), b.dataset.kind);
     else if (act === 'undo') undo();
@@ -928,9 +1005,13 @@ document.addEventListener('click', async e => {
     else if (act === 'unlock') { if (twoTap('unlock', b, 'Tap again to unlock')) { C.locked = false; await saveC(); viewClf(); } }
     else if (act === 'relock') { C.locked = true; await saveC(); viewClf(); }
     else if (act === 'clfzip') await actClfZip();
-    else if (act === 'saverating') await actSaveRating();
+    else if (act === 'saverating') await actSaveRating(b);
+    else if (act === 'editids') await viewIds(null, false);
+    else if (act === 'idfill') idFill();
+    else if (act === 'idsave') await idSave(b);
+    else if (act === 'idcancel') { dropIdUrls(); viewSession(); }
     else if (act === 'reopen') await reopenLeaf(b.dataset.id);
-    else if (act === 'delleaf') { if (twoTap('delleaf', b, 'Tap again to delete')) { await DB.del('leaves', E.rec.id); toast('Rating deleted.'); viewSession(); } }
+    else if (act === 'delleaf') { if (twoTap('delleaf', b, 'Tap again to delete')) { await DB.del('leaves', E.rec.id); await syncIds(S); toast('Rating deleted.'); viewSession(); } }
     else if (act === 'delsess') { if (twoTap('delsess', b, 'Tap again to delete everything in this session')) { for (const l of await DB.leavesOf(S.id)) await DB.del('leaves', l.id); await DB.del('sessions', S.id); viewHome('rate'); } }
     else if (act === 'delclf') { if (twoTap('delclf', b, 'Tap again to delete this classifier')) { for (const l of await DB.leavesOf(C.id)) await DB.del('leaves', l.id); await DB.del('clfs', C.id); toast('Deleted. Sessions made with it keep their own copy.'); viewHome('train'); } }
     else if (act === 'import') { const inp = $('#zipInput'); inp.value = ''; inp.click(); }

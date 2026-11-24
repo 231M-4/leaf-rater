@@ -162,7 +162,7 @@ const keyed = () => S.groupMode === 'split' || S.tracked;
 const unitWord = n => S.tracked ? (n === 1 ? 'leaf' : 'leaves') : S.groupMode === 'split' ? (n === 1 ? 'replicate' : 'replicates') : (n === 1 ? 'leaf' : 'leaves');
 let nextId = 1;
 const VAR_LABEL = {pct_diseased: 'Diseased leaf area (%)', pct_chlorotic: 'Chlorotic leaf area (%)', pct_necrotic: 'Necrotic leaf area (%)', auto_pct_diseased: 'Diseased leaf area before manual correction (%)'};
-const VAR_SKIP = new Set(['leaf_no', 'analysis_width_px', 'analysis_height_px', 'app_version', 'classifier_id', 'engine', 'session', 'rater', 'image_id', 'notes', 'flags']);
+const VAR_SKIP = new Set(['leaf_no', 'leaf_id', 'analysis_width_px', 'analysis_height_px', 'app_version', 'classifier_id', 'engine', 'session', 'rater', 'image_id', 'notes', 'flags']);
 const varLabel = v => VAR_LABEL[v] || v;
 const isPct = v => /pct|percent|%/i.test(v);
 
@@ -231,9 +231,10 @@ function observations() {
     if (!S.incRef && raw.toUpperCase() === 'REF') continue;
     if (S.exFlag && r.flags) continue;
     const {cond, rep} = splitCode(raw);
+    const id = String(r.leaf_id || '').trim().toUpperCase(); // leaf ID (Leaf Rater 0.7+) names the physical leaf; fall back to rating order
     const leaf = r.leaf_no || r.image_id || '';
-    const unit = S.tracked ? (rep ? rep + ' · leaf ' + leaf : 'leaf ' + leaf) : rep;
-    obs.push({date: f.date, cond, rep: unit, r});
+    const unit = S.tracked ? (id ? 'leaf ' + id : (rep ? rep + ' · leaf #' + leaf : 'leaf #' + leaf)) : rep;
+    obs.push({date: f.date, cond, rep: unit, r, id});
   }
   return obs;
 }
@@ -545,8 +546,14 @@ function refresh() {
   $('#tracked').checked = S.tracked; $('#showUnits').checked = S.showUnits; $('#unitsLbl').classList.toggle('hidden', !split);
   const um = new Map(); for (const o of obs) { const k = o.cond + '\u0000' + o.rep; if (!um.has(k)) um.set(k, new Set()); um.get(k).add(o.date); }
   const nU = um.size, nFull = [...um.values()].filter(x => x.size === dates.length).length;
+  const withId = obs.filter(o => o.id).length, noId = obs.length - withId;
+  const idCodes = new Map(); for (const o of obs) if (o.id) { if (!idCodes.has(o.id)) idCodes.set(o.id, new Set()); idCodes.get(o.id).add(o.cond); }
+  const moved = [...idCodes].filter(([, c]) => c.size > 1).map(([k]) => k);
+  const dupOn = new Map(); for (const o of obs) if (o.id) { const k = o.date + '\u0000' + o.id; dupOn.set(k, (dupOn.get(k) || 0) + 1); }
+  const dupIds = [...new Set([...dupOn].filter(([, n]) => n > 1).map(([k]) => k.split('\u0000')[1]))];
+  const orderNote = `Leaf numbers follow the order of rating within a code, so rate the leaves of a code in the same order at every date.${H.includes('leaf_no') ? '' : ' <b>No leaf_no column found, so leaves cannot be matched.</b>'}`;
   $('#unitNote').innerHTML = S.tracked
-    ? `Leaves are tracked: a leaf is matched across dates by its treatment code and leaf number, and AUDPC is calculated for each leaf, then averaged per condition. ${dates.length > 1 ? `${nFull} of ${nU} leaves were found at every date. ` : ''}Leaf numbers follow the order of rating within a code, so rate the leaves of a code in the same order at every date.${H.includes('leaf_no') ? '' : ' <b>No leaf_no column found, so leaves cannot be matched.</b>'}`
+    ? `Leaves are tracked: AUDPC is calculated for each leaf, then averaged per condition. ${withId ? `Leaves are matched across dates by their <b>leaf ID</b>, so rating order does not matter${noId ? `; ${noId} rating${noId > 1 ? 's' : ''} without a leaf ID ${noId > 1 ? 'are' : 'is'} matched by treatment code and rating order instead` : ''}. ` : 'A leaf is matched across dates by its treatment code and leaf number. '}${dates.length > 1 ? `${nFull} of ${nU} leaves were found at every date. ` : ''}${withId ? '' : orderNote + ' Leaf Rater 0.7 and later records a leaf ID, which removes this dependence on order.'}${moved.length ? ` <b>Leaf ID${moved.length > 1 ? 's' : ''} ${moved.slice(0, 8).map(esc).join(', ')}${moved.length > 8 ? '…' : ''} appear${moved.length > 1 ? '' : 's'} under more than one condition</b>, so ${moved.length > 1 ? 'they are' : 'it is'} counted separately in each; check the treatment codes.` : ''}${dupIds.length ? ` <b>Leaf ID${dupIds.length > 1 ? 's' : ''} ${dupIds.slice(0, 8).map(esc).join(', ')}${dupIds.length > 8 ? '…' : ''} ${dupIds.length > 1 ? 'were' : 'was'} rated more than once on one date</b>; those ratings are averaged.` : ''}`
     : split
     ? `Replicates are the unit: leaves are averaged within each replicate, then n, ${errName() || 'spread'} and AUDPC are calculated across replicates (${nU} treatment × replicate units found).`
     : `Leaves are the unit: n and ${errName() || 'spread'} are calculated across leaves. AUDPC is calculated on the condition means, so it has no error bar. If the same leaves are rated at every date, tick “Same leaves rated at every date”; if your codes carry a replicate (T3-R2), switch “Group codes by”. Either gives AUDPC with an error bar.`;
@@ -608,15 +615,18 @@ function demo() {
   const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-9)) * Math.cos(2 * Math.PI * rnd());
   const trts = {'UTC': [30, 0.34, 9], 'FUNG-A': [9, 0.30, 12], 'FUNG-B': [16, 0.32, 11], 'BIO-1': [24, 0.30, 10]}; // max, rate, midpoint day
   const start = new Date(); start.setHours(10, 0, 0, 0); start.setDate(start.getDate() - 21);
-  const H = ['session', 'crop', 'rater', 'datetime', 'treatment_code', 'leaf_no', 'image_id', 'leaf_px', 'healthy_px', 'chlorotic_px', 'necrotic_px', 'pct_chlorotic', 'pct_necrotic', 'pct_diseased', 'auto_pct_diseased', 'manually_corrected', 'classifier_id', 'engine', 'app_version', 'analysis_width_px', 'analysis_height_px', 'working_image_kept', 'original_kept', 'leaf_detection', 'flags', 'notes'];
+  const H = ['session', 'crop', 'rater', 'datetime', 'treatment_code', 'leaf_no', 'leaf_id', 'image_id', 'leaf_px', 'healthy_px', 'chlorotic_px', 'necrotic_px', 'pct_chlorotic', 'pct_necrotic', 'pct_diseased', 'auto_pct_diseased', 'manually_corrected', 'classifier_id', 'engine', 'app_version', 'analysis_width_px', 'analysis_height_px', 'working_image_kept', 'original_kept', 'leaf_detection', 'flags', 'notes'];
   [0, 5, 9, 14, 21].forEach(day => {
     const dt = new Date(start); dt.setDate(dt.getDate() + day); const lines = [H.join(',')];
-    lines.push(['Example day ' + day, 'soybean', 'demo', dt.toISOString(), 'REF', 1, 'REF-001', 200000, 199800, 150, 50, '0.08', '0.03', '0.10', '0.10', 'no', 'demo-v1', 'rf-pixel-16f', '0.6', 1400, 1050, 'no', 'no', 'learned', '', ''].join(','));
-    for (const [t, [mx, k, mid]] of Object.entries(trts)) for (let rep = 1; rep <= 3; rep++) { const repEff = 1 + gauss() * 0.12;
-      for (let leaf = 1; leaf <= 5; leaf++) {
+    lines.push(['Example day ' + day, 'soybean', 'demo', dt.toISOString(), 'REF', 1, '', 'REF-001', 200000, 199800, 150, 50, '0.08', '0.03', '0.10', '0.10', 'no', 'demo-v1', 'rf-pixel-16f', '0.6', 1400, 1050, 'no', 'no', 'learned', '', ''].join(','));
+    let lid = 0; // leaf IDs stay with the leaf; rating order within a code is shuffled every date, as in real life
+    for (const [t, [mx, k, mid]] of Object.entries(trts)) for (let rep = 1; rep <= 3; rep++) { const repEff = 1 + gauss() * 0.12, block = [];
+      for (let leaf = 1; leaf <= 5; leaf++) { const id = 'L' + String(++lid).padStart(2, '0');
         const dis = Math.max(0, Math.min(95, mx / (1 + Math.exp(-k * (day - mid))) * repEff * (1 + gauss() * 0.25) + Math.abs(gauss()) * 0.3)), nec = dis * Math.min(0.7, 0.1 + day * 0.02) * (0.8 + rnd() * 0.4), chl = dis - nec, px = 180000 + Math.floor(rnd() * 60000);
-        lines.push(['Example day ' + day, 'soybean', 'demo', dt.toISOString(), `${t}-R${rep}`, leaf, `${t}-R${rep}-00${leaf}`, px, Math.round(px * (1 - dis / 100)), Math.round(px * chl / 100), Math.round(px * nec / 100), chl.toFixed(2), nec.toFixed(2), dis.toFixed(2), dis.toFixed(2), 'no', 'demo-v1', 'rf-pixel-16f', '0.6', 1400, 1050, 'no', 'no', 'learned', '', ''].join(','));
-      } }
+        block.push(no => ['Example day ' + day, 'soybean', 'demo', dt.toISOString(), `${t}-R${rep}`, no, id, `${t}-R${rep}-00${no}`, px, Math.round(px * (1 - dis / 100)), Math.round(px * chl / 100), Math.round(px * nec / 100), chl.toFixed(2), nec.toFixed(2), dis.toFixed(2), dis.toFixed(2), 'no', 'demo-v1', 'rf-pixel-16f', '0.6', 1400, 1050, 'no', 'no', 'learned', '', ''].join(','));
+      }
+      for (let i = block.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [block[i], block[j]] = [block[j], block[i]]; }
+      block.forEach((row, i) => lines.push(row(i + 1))); }
     addCSV(`Example_day_${day}.csv`, lines.join('\n') + '\n');
   });
 }

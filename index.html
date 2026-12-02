@@ -134,7 +134,7 @@ input.dup{border-color:var(--danger);box-shadow:inset 0 0 0 1px var(--danger)}
 <script>
 (() => {
 'use strict';
-const APP_VERSION = '0.7.0';
+const APP_VERSION = '0.7.1';
 const ENGINE = 'rf-pixel-16f';
 const MAXSIDE = 1400, MAXPX = 600000, F = 16, LF = 19;
 const CLS = [null, {name:'Healthy',rgb:[0,166,81],ov:[40,140,255],css:'var(--healthy)'}, {name:'Chlorotic',rgb:[255,212,0],ov:[200,60,255],css:'var(--chlor)'}, {name:'Necrotic',rgb:[215,38,61],ov:[255,40,70],css:'var(--necr)'}];
@@ -750,7 +750,7 @@ function viewEditor() {
   co.addEventListener('touchstart', e => {
     e.preventDefault();
     if (e.touches.length === 1) { const p = tpos(e.touches[0]); if (E.tool === 'pickbg' || E.tool === 'keep') { tapTool(p); return; } pushUndo(); last = p; tstroke = true; stroke(p, p); return; }
-    if (e.touches.length === 2) { if (tstroke) { tstroke = false; last = null; const u = E.undo.pop(); if (u) { E.labels = u.labels; E.leaf = u.leaf; E.train = u.train; E.ltrain = u.ltrain; E.corrected = u.corrected; paintOverlay(0, 0, E.w, E.h); } }
+    if (e.touches.length === 2) { if (tstroke) { tstroke = false; last = null; const u = E.undo.pop(); if (u) { E.labels = u.labels; E.leaf = u.leaf; E.train = u.train; E.ltrain = u.ltrain; E.painted = u.painted; E.corrected = u.corrected; paintOverlay(0, 0, E.w, E.h); } }
       const g = gInfo(e.touches); gesture = {d0: g.d, z0: E.zoom, cx: stg.scrollLeft + g.mx, cy: stg.scrollTop + g.my}; }
   }, {passive: false});
   co.addEventListener('touchmove', e => {
@@ -784,8 +784,8 @@ async function tapTool(pt) {
   toast(seg.frac < .03 ? 'Almost nothing left; undo and tap a plainer patch of background.' : 'Leaf re-isolated against the tapped background.');
 }
 function setTool(t) { E.tool = t; document.querySelectorAll('.tool[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === t)); const co = $('#cvOv'); if (co) { co.style.touchAction = 'none'; co.style.cursor = (t === 'pickbg' || t === 'keep') ? 'pointer' : 'crosshair'; } }
-function pushUndo() { E.undo.push({labels: E.labels.slice(), leaf: E.leaf.slice(), train: E.train ? E.train.slice() : null, ltrain: E.ltrain ? E.ltrain.slice() : null, corrected: E.corrected}); if (E.undo.length > 12) E.undo.shift(); }
-function undo() { const u = E.undo.pop(); if (!u) { toast('Nothing to undo.'); return; } E.labels = u.labels; E.leaf = u.leaf; E.train = u.train; E.ltrain = u.ltrain; E.corrected = u.corrected; paintOverlay(0, 0, E.w, E.h); updateStats(); }
+function pushUndo() { E.undo.push({labels: E.labels.slice(), leaf: E.leaf.slice(), train: E.train ? E.train.slice() : null, ltrain: E.ltrain ? E.ltrain.slice() : null, painted: E.painted ? E.painted.slice() : null, corrected: E.corrected}); if (E.undo.length > 12) E.undo.shift(); }
+function undo() { const u = E.undo.pop(); if (!u) { toast('Nothing to undo.'); return; } E.labels = u.labels; E.leaf = u.leaf; E.train = u.train; E.ltrain = u.ltrain; E.painted = u.painted; E.corrected = u.corrected; paintOverlay(0, 0, E.w, E.h); updateStats(); }
 function stroke(a, b) {
   const r = E.size * (E.w / 768), steps = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / (r * .5)));
   let X0 = E.w, Y0 = E.h, X1 = 0, Y1 = 0;
@@ -799,7 +799,7 @@ function applyTool(i) {
   if (t === 'leaf') { if (E.ltrain) E.ltrain[i] = 1; if (!E.leaf[i]) { E.leaf[i] = 1; E.labels[i] = (E.kind !== 'trainref' && clf && E.feat) ? predictPx(clf, E.feat, i) : 1; if (rating) { E.corrected = true; if (E.feat && E.corrLeaf[1].length < 4000) E.corrLeaf[1].push(i); } } }
   else if (t === 'bg') { if (E.ltrain) E.ltrain[i] = 2; if (E.leaf[i]) { E.leaf[i] = 0; E.labels[i] = 0; if (E.train) E.train[i] = 0; if (rating) { E.corrected = true; if (E.feat && E.corrLeaf[0].length < 4000) E.corrLeaf[0].push(i); } } }
   else if (t === 'erase') { if (E.train) E.train[i] = 0; if (E.ltrain) E.ltrain[i] = 0; }
-  else if (t[0] === 'c') { const c = +t[1]; if (!E.leaf[i]) return; if (E.kind === 'calib') E.train[i] = c; else if (E.labels[i] !== c) { E.labels[i] = c; E.corrected = true; if (E.feat && E.corrPix[c - 1].length < 4000) E.corrPix[c - 1].push(i); } }
+  else if (t[0] === 'c') { const c = +t[1]; if (!E.leaf[i]) return; if (E.kind === 'calib') E.train[i] = c; else if (E.labels[i] !== c) { E.labels[i] = c; E.corrected = true; if (E.feat && E.corrPix[c - 1].length < 4000) E.corrPix[c - 1].push(i); } if (rating) { if (!E.painted) E.painted = new Uint8Array(E.w * E.h); E.painted[i] = 1; } }
 }
 function paintOverlay(x0, y0, x1, y1) {
   const d = E.ov.data, w = E.w, h = E.h, lf = E.leaf, ref = E.kind === 'trainref';
@@ -810,7 +810,7 @@ function paintOverlay(x0, y0, x1, y1) {
     else if (lt === 1 && !t) { d[o] = 0; d[o + 1] = 225; d[o + 2] = 255; d[o + 3] = 235; }
     else if (lt === 2) { d[o] = 255; d[o + 1] = 160; d[o + 2] = 0; d[o + 3] = 220; }
     else if (t) { const c = CLS[t].ov; d[o] = c[0]; d[o + 1] = c[1]; d[o + 2] = c[2]; d[o + 3] = 255; }
-    else if (l) { const c = CLS[l].ov; d[o] = c[0]; d[o + 1] = c[1]; d[o + 2] = c[2]; d[o + 3] = E.noImg ? 255 : (ref ? 110 : (l === 1 ? 80 : 210)); }
+    else if (l) { const c = CLS[l].ov; d[o] = c[0]; d[o + 1] = c[1]; d[o + 2] = c[2]; d[o + 3] = E.noImg ? 255 : (ref ? 110 : (l === 1 && !(E.painted && E.painted[i]) ? 80 : 210)); }
     else { d[o] = 0; d[o + 1] = 0; d[o + 2] = 0; d[o + 3] = E.noImg ? 255 : 185; } }
   E.og.putImageData(E.ov, 0, 0, x0, y0, x1 - x0, y1 - y0);
 }
@@ -989,7 +989,7 @@ document.addEventListener('click', async e => {
     else if (act === 'newclf') viewNewClf();
     else if (act === 'createclf') await createClf();
     else if (act === 'openclf') { C = await DB.get('clfs', b.dataset.id); if (C) viewClf(); }
-    else if (act === 'cam' || act === 'lib') { pendingKind = b.dataset.kind; if (pendingKind === 'rate' && !cleanCode($('#code').value)) { toast('Enter a treatment code first.'); $('#code').focus(); return; } if (pendingKind === 'rate' && !cleanId($('#leafid').value)) { toast('Enter a leaf ID first.'); $('#leafid').focus(); return; } if (pendingKind === 'rate') { S.nextLeafId = cleanId($('#leafid').value); await saveS(); } const inp = $(act === 'cam' ? '#camInput' : '#libInput'); inp.value = ''; inp.click(); }
+    else if (act === 'cam' || act === 'lib') { pendingKind = b.dataset.kind; if (pendingKind === 'rate' && !cleanCode($('#code').value)) { toast('Enter a treatment code first.'); $('#code').focus(); return; } if (pendingKind === 'rate' && !cleanId($('#leafid').value)) { toast('Enter a leaf ID first.'); $('#leafid').focus(); return; } const inp = $(act === 'cam' ? '#camInput' : '#libInput'); inp.value = ''; inp.click(); if (pendingKind === 'rate') { S.nextLeafId = cleanId($('#leafid').value); saveS().catch(() => {}); } }
     else if (act === 'batch') { if (!cleanCode($('#code').value)) { toast('Enter a treatment code first.'); $('#code').focus(); return; } const inp = $('#batchInput'); inp.value = ''; inp.click(); }
     else if (act === 'synth') await openImage(syntheticLeaf(b.dataset.kind !== 'trainref'), b.dataset.kind);
     else if (act === 'undo') undo();

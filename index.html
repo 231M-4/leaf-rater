@@ -984,12 +984,48 @@ async function analyze(src, clf, quiet, lclf, card, pxPerMm) {
 }
 function countOf(labels) { const c = [0, 0, 0, 0]; for (let i = 0; i < labels.length; i++) c[labels[i]]++; return c; }
 function pcts(c) { const leaf = c[1] + c[2] + c[3] || 1; return {chl: 100 * c[2] / leaf, nec: 100 * c[3] / leaf, dis: 100 * (c[2] + c[3]) / leaf, leaf: c[1] + c[2] + c[3]}; }
+/* ---------- lesions (spec 001 phase C): measured on the mask only ---------- */
+// core = necrotic pixels; with a halo, chlorotic pixels reachable through chlorotic tissue within the halo distance of a core pixel.
+// Lesions are 8-connected regions of core+halo at or above the minimum size; touching lesions merge (no splitting in v1).
+function findLesions(labels, w, h, def, ppm) {
+  const N = w * h, mem = new Uint8Array(N); def = Object.assign({}, LESION_DEFAULT, def || {});
+  for (let i = 0; i < N; i++) if (labels[i] === 3) mem[i] = 1;
+  if (def.type === 'necrotic+halo') {
+    const R = ppm ? def.haloMm * ppm : def.haloPx, R2 = (R + .25) * (R + .25), /* pixel-centre distances: a quarter pixel centres the halo edge on the true distance */ seed = new Int32Array(N).fill(-1); let fr = [];
+    for (let i = 0; i < N; i++) if (mem[i] === 1) { seed[i] = i; fr.push(i); }
+    while (fr.length && R > 0) { const nx = [];
+      for (const i of fr) { const x = i % w, y = (i / w) | 0, s = seed[i], sx = s % w, sy = (s / w) | 0;
+        for (let dy = -1; dy <= 1; dy++) { const yy = y + dy; if (yy < 0 || yy >= h) continue;
+          for (let dx = -1; dx <= 1; dx++) { const xx = x + dx; if (xx < 0 || xx >= w || (!dx && !dy)) continue; const j = yy * w + xx;
+            if (labels[j] !== 2 || mem[j]) continue; if ((xx - sx) * (xx - sx) + (yy - sy) * (yy - sy) > R2) continue; mem[j] = 2; seed[j] = s; nx.push(j); } } }
+      fr = nx; }
+  }
+  const minPx = ppm ? def.minLesionMm2 * ppm * ppm : def.minLesionPx, comp = new Int32Array(N), list = [], st = new Int32Array(N); let tmp = 0;
+  for (let s0 = 0; s0 < N; s0++) { if (!mem[s0] || comp[s0]) continue; tmp--; let sp = 0, px = 0, nec = 0, sx = 0, sy = 0; st[sp++] = s0; comp[s0] = tmp; const pix = [];
+    while (sp) { const i = st[--sp], x = i % w, y = (i / w) | 0; px++; if (mem[i] === 1) nec++; sx += x; sy += y; pix.push(i);
+      for (let dy = -1; dy <= 1; dy++) { const yy = y + dy; if (yy < 0 || yy >= h) continue; for (let dx = -1; dx <= 1; dx++) { const xx = x + dx; if (xx < 0 || xx >= w) continue; const j = yy * w + xx; if (mem[j] && !comp[j]) { comp[j] = tmp; st[sp++] = j; } } } }
+    if (px >= minPx) { const n = list.length + 1; for (const i of pix) comp[i] = n; list.push({px, nec, halo: px - nec, cx: sx / px + .5, cy: sy / px + .5}); } }
+  for (let i = 0; i < N; i++) if (comp[i] < 0) comp[i] = 0;
+  return {comp, list, minPx};
+}
+// what is stored on the leaf record: the definition string and one compact row per lesion [px, necrotic px, halo px, centroid x, centroid y]
+function lesionRecord(labels, w, h, def, ppm) { const r = findLesions(labels, w, h, def, ppm); return {def: lesionDefStr(Object.assign({}, LESION_DEFAULT, def || {}), !!ppm), ppm: ppm || null, list: r.list.map(l => [l.px, l.nec, l.halo, +l.cx.toFixed(1), +l.cy.toFixed(1)])}; }
+function lesionStats(les, ppm) { if (!les || !ppm || !les.list.length) return null; const a = les.list.map(l => l[0] / (ppm * ppm)).sort((x, y) => x - y), n = a.length;
+  return {mean: a.reduce((s, v) => s + v, 0) / n, median: n % 2 ? a[n >> 1] : (a[n / 2 - 1] + a[n / 2]) / 2, max: a[n - 1]}; }
+function labelsFromMaskData(md, n) { const labels = new Uint8Array(n); for (let i = 0; i < n; i++) { const r = md[i * 4], gg = md[i * 4 + 1]; labels[i] = (r < 60 && gg < 60) ? 0 : (r < 100 ? 1 : (gg > 120 ? 2 : 3)); } return labels; }
+async function labelsOfRecord(l) { const mb = await decode(new Blob([l.mask], {type: 'image/png'})), c = mkCanvas(l.w, l.h), g = c.getContext('2d', {willReadFrequently: true}); g.drawImage(mb, 0, 0); return labelsFromMaskData(g.getImageData(0, 0, l.w, l.h).data, l.w * l.h); }
+// leaves rated before 0.8 have no lesion data: compute it from the stored mask (never stored back) and flag the row
+async function withLesions(leaves, def) {
+  for (const l of leaves) if (!l.lesions && l.mask && l.kind !== 'trainref') { l.lesions = lesionRecord(await labelsOfRecord(l), l.w, l.h, def, l.pxPerMm || null); l.lesionsAtExport = true; }
+  return leaves;
+}
 function overlayCanvas(A) { const c = mkCanvas(A.w, A.h), g = c.getContext('2d'), im = g.createImageData(A.w, A.h), d = im.data; for (let i = 0; i < A.labels.length; i++) { const l = A.labels[i], o = i * 4; if (l) { const q = CLS[l].ov; d[o] = q[0]; d[o + 1] = q[1]; d[o + 2] = q[2]; d[o + 3] = l === 1 ? 70 : 200; } else { d[o + 3] = 150; } } g.putImageData(im, 0, 0); return c; }
 async function maskPng(A) { const c = mkCanvas(A.w, A.h), g = c.getContext('2d'), im = g.createImageData(A.w, A.h), d = im.data; for (let i = 0; i < A.labels.length; i++) { const l = A.labels[i], o = i * 4; if (l) { const q = CLS[l].rgb; d[o] = q[0]; d[o + 1] = q[1]; d[o + 2] = q[2]; } d[o + 3] = 255; } g.putImageData(im, 0, 0); return await (await toBlob(c, 'image/png')).arrayBuffer(); }
 function thumbOf(A) { const s = 160 / Math.max(A.w, A.h), c = mkCanvas(Math.round(A.w * s), Math.round(A.h * s)), g = c.getContext('2d'); g.drawImage(A.base, 0, 0, c.width, c.height); g.drawImage(overlayCanvas(A), 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', .7); }
 async function buildRecord(A, opts) {
   const counts = countOf(A.labels), rec = opts.rec || {id: uid(), sid: opts.sid, kind: opts.kind, code: opts.code, no: opts.no, imageId: opts.code + '-' + pad3(opts.no), time: new Date().toISOString(), clfVersion: opts.clfVersion, clfId: opts.clfId, w: A.w, h: A.h, autoCounts: A.auto || counts, img: null, orig: null, flags: A.warn || [], segMethod: A.segMethod || 'colour', card: A.card || null, panorama: !!A.panorama, cc: A.cc || null, pxPerMm: A.pxPerMm || null};
   rec.counts = counts; rec.pct = pcts(counts); rec.corrected = !!A.corrected; rec.mask = await maskPng(A); rec.thumb = thumbOf(A); rec.notes = opts.notes ?? rec.notes ?? ''; if (opts.leafId !== undefined) rec.leafId = opts.leafId; else if (rec.leafId === undefined) rec.leafId = '';
+  if (opts.lesionDef) rec.lesions = lesionRecord(A.labels, A.w, A.h, opts.lesionDef, rec.pxPerMm || null); // re-run on every save, so corrections count
   if (!opts.rec && opts.keep) rec.img = await (await toBlob(A.baseOrig || A.base, 'image/jpeg', .88)).arrayBuffer(); // card mode: uncorrected; the gains are in rec.cc
   if (opts.keepOrig && !rec.orig && A.orig) rec.orig = {buf: await A.orig.arrayBuffer(), name: A.origName || 'image.jpg', type: A.orig.type || 'image/jpeg'}; if (opts.keepOrig === false) rec.orig = null;
   await DB.put('leaves', rec); return rec;
@@ -1021,7 +1057,7 @@ async function reopenLeaf(id) {
   const mb = await decode(new Blob([L.mask], {type: 'image/png'})), mc = mkCanvas(w, h), mg = mc.getContext('2d'); mg.drawImage(mb, 0, 0); const md = mg.getImageData(0, 0, w, h).data;
   const labels = new Uint8Array(w * h), leaf = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) { const r = md[i * 4], gg = md[i * 4 + 1]; const c = (r < 60 && gg < 60) ? 0 : (r < 100 ? 1 : (gg > 120 ? 2 : 3)); labels[i] = c; leaf[i] = c ? 1 : 0; }
-  E = {leafId: L.leafId || '', mode: 'rate', kind: L.kind === 'reference' ? 'ref' : 'rate', w, h, base, feat, leaf, labels, train: null, tool: 'c2', size: 10, zoom: 1, undo: [], warn: (L.flags || []).concat(L.img ? [] : ['The photo was not kept for this leaf, so only the mask is shown.']), orig: null, corrected: L.corrected, auto: L.autoCounts, notes: L.notes || '', keepOrig: !!L.orig, rec: L, noImg: !L.img, corrPix: [[], [], []], corrLeaf: [[], []], ltrain: null, segMethod: L.segMethod, card: L.card || null, baseOrig, cc: L.cc || null};
+  E = {leafId: L.leafId || '', mode: 'rate', kind: L.kind === 'reference' ? 'ref' : 'rate', w, h, base, feat, leaf, labels, train: null, tool: 'c2', size: 10, zoom: 1, undo: [], warn: (L.flags || []).concat(L.img ? [] : ['The photo was not kept for this leaf, so only the mask is shown.']), orig: null, corrected: L.corrected, auto: L.autoCounts, notes: L.notes || '', keepOrig: !!L.orig, rec: L, noImg: !L.img, corrPix: [[], [], []], corrLeaf: [[], []], ltrain: null, segMethod: L.segMethod, card: L.card || null, baseOrig, cc: L.cc || null, pxPerMm: L.pxPerMm || null};
   E.excl = E.card && E.card.poly ? polyMask(w, h, E.card.poly, 2 * (E.card.pxPerMmWork || 0)) : null; E.bg = feat ? borderBg(feat, w, h, E.excl) : null;
   idle(); viewEditor();
 }
@@ -1047,7 +1083,7 @@ async function runBatch(files) {
   for (const [fi, f] of list.entries()) {
     busy(`Rating ${fi + 1} of ${list.length}: ${f.name}`, fi / list.length); await tick();
     try { let src = f, card = null; if (cardMode) { src = await decode(f); card = readCard(src); if (!card.found || !card.ok) { if (src.close) src.close(); skipped.push({name: f.name, reason: card.reason || 'nocard'}); continue; } }
-      const A = await analyze(src, S.clf, true, S.leafClf, card, cardMode ? S.pxPerMm : 0); if (A.retake) { skipped.push({name: f.name, reason: A.retake}); continue; } A.orig = f; A.origName = f.name; const no = (S.counters[code] || 0) + 1; const rec = await buildRecord(A, {sid: S.id, kind: 'rate', code, no, clfVersion: S.clfRef.version, clfId: S.clfRef.clfId, keep: S.keep, notes: 'batch: ' + f.name, leafId: id}); made.push(rec.id); S.counters[code] = no; if (id) { used.add(id); id = suggestNext(id, used); } if (A.warn.length) flagged++; done++; await saveS(); }
+      const A = await analyze(src, S.clf, true, S.leafClf, card, cardMode ? S.pxPerMm : 0); if (A.retake) { skipped.push({name: f.name, reason: A.retake}); continue; } A.orig = f; A.origName = f.name; const no = (S.counters[code] || 0) + 1; const rec = await buildRecord(A, {sid: S.id, kind: 'rate', code, no, clfVersion: S.clfRef.version, clfId: S.clfRef.clfId, keep: S.keep, notes: 'batch: ' + f.name, leafId: id, lesionDef: S.lesionDef}); made.push(rec.id); S.counters[code] = no; if (id) { used.add(id); id = suggestNext(id, used); } if (A.warn.length) flagged++; done++; await saveS(); }
     catch (e) { failed++; console.error(e); }
   }
   if (id) S.nextLeafId = id; await syncIds(S);
@@ -1099,15 +1135,17 @@ function viewEditor() {
   $('#view').innerHTML = `
     ${E.warn.map(w => `<div class="note">${esc(w)}</div>`).join('')}
     ${k !== 'trainref' ? `<div class="stats" id="stats"></div>` : ''}
-    <div class="stageout"><div class="stage" id="stage"><div class="wrap" id="wrap"><canvas id="cvBase"></canvas><canvas id="cvOv" class="ov"></canvas><canvas id="cvCard" class="ov" style="pointer-events:none" ${E.card ? '' : 'hidden'}></canvas></div></div>
+    <div class="stageout"><div class="stage" id="stage"><div class="wrap" id="wrap"><canvas id="cvBase"></canvas><canvas id="cvOv" class="ov"></canvas><canvas id="cvCard" class="ov" style="pointer-events:none" ${E.card ? '' : 'hidden'}></canvas><canvas id="cvLes" class="ov" style="pointer-events:none" hidden></canvas></div></div>
       <div class="float"><label class="fslider" aria-label="Tint"><input type="range" id="opac" min="0" max="100" value="70">tint</label><button type="button" id="peek" aria-label="Hold to hide tint" title="${E.baseOrig ? 'Hold to see the original, uncorrected photo' : 'Hold to see the bare photo'}">👁</button><button type="button" data-act="undo" aria-label="Undo">↶</button></div></div>
     <p class="muted" style="font-size:13.5px">${hint}</p>
     <div class="tools" role="toolbar" aria-label="Brushes">${tools.map(t => `<button class="tool" data-tool="${t[0]}" aria-pressed="${E.tool === t[0]}">${t[2] ? `<i class="sw" style="background:${t[2]};margin:0"></i>` : ''}${t[1]}</button>`).join('')}</div>
     <div class="ctrl"><label>Brush size <input type="range" id="size" min="2" max="40" value="${E.size}"></label></div>
+    ${!train ? `<label class="check"><input type="checkbox" id="showLes" ${E.showLes ? 'checked' : ''}><span><b>Show lesions</b>, outlined and numbered (${esc(lesionDefText(S.lesionDef, isCard(S)))}). Lesions that touch count as one. Counts and sizes are recalculated from the mask when you save.</span></label>` : ''}
     ${!train ? `<div class="panel">${k === 'rate' ? `<label class="field">Leaf ID<input class="code" type="text" id="leafidE" value="${esc(E.leafId)}" placeholder="e.g. A1" autocapitalize="characters" autocomplete="off" list="knownids"></label>${idList()}` : ''}<label class="check"><input type="checkbox" id="keepOrig" ${E.keepOrig ? 'checked' : ''} ${E.orig || E.keepOrig ? '' : 'disabled'}><span><b>Keep the full-resolution original</b> for publication or presentation. It is added to the session ZIP.</span></label><label class="field">Note (optional)<input type="text" id="notes" value="${esc(E.notes)}" placeholder="e.g. lower canopy, leaf curled"></label>${E.rec ? `<button class="btn quiet danger" data-act="delleaf" style="align-self:flex-start">Delete this rating</button>` : ''}</div>` : ''}`;
   const cb = $('#cvBase'), co = $('#cvOv'); cb.width = co.width = E.w; cb.height = co.height = E.h; cb.getContext('2d').drawImage(E.base, 0, 0);
-  E.og = co.getContext('2d'); E.ov = E.og.createImageData(E.w, E.h); paintOverlay(0, 0, E.w, E.h); drawCardOutline(); co.style.opacity = E.noImg ? 1 : .7; setTool(E.tool); updateStats();
+  E.og = co.getContext('2d'); E.ov = E.og.createImageData(E.w, E.h); paintOverlay(0, 0, E.w, E.h); drawCardOutline(); if (E.showLes) drawLesions(); co.style.opacity = E.noImg ? 1 : .7; setTool(E.tool); updateStats();
   $('#size').addEventListener('input', e => E.size = +e.target.value);
+  if ($('#showLes')) $('#showLes').addEventListener('change', e => { E.showLes = e.target.checked; drawLesions(); updateStats(); });
   $('#opac').addEventListener('input', e => co.style.opacity = E.noImg ? 1 : e.target.value / 100);
   const setZoom = z => { const st = $('#stage'), fx = (st.scrollLeft + st.clientWidth / 2) / st.scrollWidth, fy = (st.scrollTop + st.clientHeight / 2) / st.scrollHeight; E.zoom = Math.min(6, Math.max(1, z)); $('#wrap').style.width = (E.zoom * 100) + '%'; st.scrollLeft = fx * st.scrollWidth - st.clientWidth / 2; st.scrollTop = fy * st.scrollHeight - st.clientHeight / 2; };
   const showBase = orig => cb.getContext('2d').drawImage(orig && E.baseOrig ? E.baseOrig : E.base, 0, 0);
@@ -1198,9 +1236,20 @@ function drawCardOutline() {
   const x = seen ? Math.min(E.w - tw - 8, Math.max(4, top[0] - tw / 2)) : 8, y = seen ? Math.max(fs + 4, top[1] - lw * 3) : fs + 6;
   g.fillStyle = 'rgba(11,15,13,.75)'; g.fillRect(x - 4, y - fs, tw + 8, fs + 6); g.fillStyle = '#7CFFB2'; g.fillText(t, x, y);
 }
+function editorPpm() { return E.card ? (E.pxPerMm || (E.rec && E.rec.pxPerMm) || null) : null; }
+function drawLesions() {
+  const cv = $('#cvLes'); if (!cv) return; cv.hidden = !E.showLes; if (!E.showLes) { E.les = null; return; }
+  const w = E.w, h = E.h, r = findLesions(E.labels, w, h, S.lesionDef, editorPpm()), cm = r.comp; E.les = r; cv.width = w; cv.height = h;
+  const g = cv.getContext('2d'), im = g.createImageData(w, h), d = im.data;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x, c = cm[i]; if (!c) continue;
+    if ((x > 0 && cm[i - 1] !== c) || (x < w - 1 && cm[i + 1] !== c) || (y > 0 && cm[i - w] !== c) || (y < h - 1 && cm[i + w] !== c)) { const o = i * 4; d[o] = 255; d[o + 1] = 240; d[o + 2] = 60; d[o + 3] = 255; } }
+  g.putImageData(im, 0, 0); const fs = Math.max(10, w / 60); g.font = `700 ${fs}px sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = Math.max(2, fs / 5); g.strokeStyle = 'rgba(0,0,0,.85)'; g.fillStyle = '#FFF03C';
+  r.list.forEach((l, k) => { const t = String(k + 1); g.strokeText(t, l.cx, l.cy); g.fillText(t, l.cx, l.cy); });
+}
 function updateStats() {
   const el = $('#stats'); if (!el) return; const p = pcts(countOf(E.labels));
-  el.innerHTML = `<div class="stat"><span class="v">${fmt(p.chl)}%</span><span class="k"><i class="sw" style="background:${CLS[2].css}"></i>Chlorotic</span></div><div class="stat"><span class="v">${fmt(p.nec)}%</span><span class="k"><i class="sw" style="background:${CLS[3].css}"></i>Necrotic</span></div><div class="stat total"><span class="v">${fmt(p.dis)}%</span><span class="k">Leaf area diseased${E.corrected ? ' · corrected' : ''}</span></div>`;
+  if (E.showLes) drawLesions();
+  el.innerHTML = (E.showLes && E.les ? `<div class="stat"><span class="v">${E.les.list.length}</span><span class="k">Lesions${(() => { const ppm = editorPpm(); if (!ppm || !E.les.list.length) return ''; const st = lesionStats({list: E.les.list.map(l => [l.px])}, ppm); return ' · mean ' + fmt(st.mean) + ' mm²'; })()}</span></div>` : '') + `<div class="stat"><span class="v">${fmt(p.chl)}%</span><span class="k"><i class="sw" style="background:${CLS[2].css}"></i>Chlorotic</span></div><div class="stat"><span class="v">${fmt(p.nec)}%</span><span class="k"><i class="sw" style="background:${CLS[3].css}"></i>Necrotic</span></div><div class="stat total"><span class="v">${fmt(p.dis)}%</span><span class="k">Leaf area diseased${E.corrected ? ' · corrected' : ''}</span></div>`;
 }
 function strokeSamples() { const px = [[], [], []]; if (E.train) for (let i = 0; i < E.train.length; i++) if (E.train[i] && E.leaf[i]) px[E.train[i] - 1].push(i); return concat(...px.map((a, c) => gather(E.feat, a, c, 1500))); }
 
@@ -1279,7 +1328,7 @@ async function actSaveRating(btn) {
     if (clash && !twoTap('saverating', btn, `${leafId} is already rated here: tap again to save`)) return;
   }
   busy('Saving…', .5); await tick();
-  const rec = await buildRecord(E, {rec: E.rec, sid: S.id, kind: isRef ? 'reference' : 'rate', code, no, clfVersion: S.clfRef.version, clfId: S.clfRef.clfId, keep: S.keep, notes: $('#notes') ? $('#notes').value.trim() : '', keepOrig: !!($('#keepOrig') && $('#keepOrig').checked), leafId});
+  const rec = await buildRecord(E, {rec: E.rec, sid: S.id, kind: isRef ? 'reference' : 'rate', code, no, clfVersion: S.clfRef.version, clfId: S.clfRef.clfId, keep: S.keep, notes: $('#notes') ? $('#notes').value.trim() : '', keepOrig: !!($('#keepOrig') && $('#keepOrig').checked), leafId, lesionDef: S.lesionDef});
   if (!E.rec) S.counters[code] = no;
   if (!isRef) { await syncIds(S); if (!E.rec && leafId) S.nextLeafId = suggestNext(leafId, new Set(S.leafIds)); }
   await saveS();
@@ -1288,10 +1337,22 @@ async function actSaveRating(btn) {
   idle(); toast(`${rec.leafId ? rec.leafId + ' (' + rec.imageId + ')' : rec.imageId}: ${fmt(rec.pct.dis)}% diseased`); viewSession();
 }
 function csvOf(leaves) {
-  const H = ['session', 'crop', 'rater', 'datetime', 'treatment_code', 'leaf_no', 'leaf_id', 'image_id', 'leaf_px', 'healthy_px', 'chlorotic_px', 'necrotic_px', 'pct_chlorotic', 'pct_necrotic', 'pct_diseased', 'auto_pct_diseased', 'manually_corrected', 'classifier_id', 'engine', 'app_version', 'analysis_width_px', 'analysis_height_px', 'working_image_kept', 'original_kept', 'leaf_detection', 'flags', 'notes'];
+  const H = ['session', 'crop', 'rater', 'datetime', 'treatment_code', 'leaf_no', 'leaf_id', 'image_id', 'leaf_px', 'healthy_px', 'chlorotic_px', 'necrotic_px', 'pct_chlorotic', 'pct_necrotic', 'pct_diseased', 'auto_pct_diseased', 'manually_corrected', 'classifier_id', 'engine', 'app_version', 'analysis_width_px', 'analysis_height_px', 'working_image_kept', 'original_kept', 'leaf_detection', 'input_mode', 'card_detected', 'colour_correction', 'wb_gain_r', 'wb_gain_g', 'wb_gain_b', 'exposure_gain', 'px_per_mm', 'perspective_skew', 'panorama', 'lesion_definition', 'lesion_count', 'leaf_area_mm2', 'chlorotic_area_mm2', 'necrotic_area_mm2', 'lesion_mean_mm2', 'lesion_median_mm2', 'lesion_max_mm2', 'flags', 'notes'];
   const q = v => { v = String(v ?? ''); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-  const rows = leaves.map(l => { const a = l.autoCounts ? pcts(l.autoCounts).dis : l.pct.dis; return [S.name, S.crop, S.rater, l.time, l.code, l.no, l.leafId || '', l.imageId, l.pct.leaf, l.counts[1], l.counts[2], l.counts[3], l.pct.chl.toFixed(2), l.pct.nec.toFixed(2), l.pct.dis.toFixed(2), a.toFixed(2), l.corrected ? 'yes' : 'no', l.clfId, ENGINE, APP_VERSION, l.w, l.h, l.img ? 'yes' : 'no', l.orig ? 'yes' : 'no', l.segMethod || 'colour', (l.flags || []).join('; '), l.notes || ''].map(q).join(','); });
+  const rows = leaves.map(l => { const a = l.autoCounts ? pcts(l.autoCounts).dis : l.pct.dis; return [S.name, S.crop, S.rater, l.time, l.code, l.no, l.leafId || '', l.imageId, l.pct.leaf, l.counts[1], l.counts[2], l.counts[3], l.pct.chl.toFixed(2), l.pct.nec.toFixed(2), l.pct.dis.toFixed(2), a.toFixed(2), l.corrected ? 'yes' : 'no', l.clfId, ENGINE, APP_VERSION, l.w, l.h, l.img ? 'yes' : 'no', l.orig ? 'yes' : 'no', l.segMethod || 'colour', ...v08Cols(l), (l.flags || []).concat(l.lesionsAtExport ? ['lesions computed at export'] : []).join('; '), l.notes || ''].map(q).join(','); });
   return '﻿' + H.join(',') + '\n' + rows.join('\n') + '\n';
+}
+// 0.8 columns, in the order of spec 001; mm² columns stay empty without a card scale
+function v08Cols(l) {
+  const card = (S.inputMode || 'standard') === 'card', cc = l.cc, ppm = card && l.card ? l.pxPerMm : null, mm2 = px => ppm ? (px / (ppm * ppm)).toFixed(3) : '', les = l.lesions, st = lesionStats(les, ppm), f = (v, d) => v == null ? '' : (+v).toFixed(d);
+  return [card ? 'card' : 'standard', card ? (l.card ? 'yes' : 'no') : '', cc ? 'card' : 'none', cc ? f(cc.wb[0], 4) : '', cc ? f(cc.wb[1], 4) : '', cc ? f(cc.wb[2], 4) : '', cc ? f(cc.exposure, 4) : '', ppm ? f(ppm, 3) : '', card && l.card ? f(l.card.skew, 4) : '', l.panorama ? 'yes' : 'no',
+    les ? les.def : '', les ? les.list.length : '', mm2(l.pct.leaf), mm2(l.counts[2]), mm2(l.counts[3]), st ? st.mean.toFixed(3) : '', st ? st.median.toFixed(3) : '', st ? st.max.toFixed(3) : ''];
+}
+function lesionsCsv(leaves) {
+  const q = v => { v = String(v ?? ''); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }, rows = [];
+  for (const l of leaves) { const ppm = l.card ? l.pxPerMm : null; if (!ppm || !l.lesions) continue; const a = ppm * ppm;
+    l.lesions.list.forEach((r, k) => rows.push([l.imageId, l.leafId || '', l.code, k + 1, (r[0] / a).toFixed(4), (2 * Math.sqrt(r[0] / a / Math.PI)).toFixed(3), (r[3] / ppm).toFixed(2), (r[4] / ppm).toFixed(2), (r[1] / a).toFixed(4), (r[2] / a).toFixed(4)].map(q).join(','))); }
+  return '\ufeff' + ['image_id', 'leaf_id', 'treatment_code', 'lesion_no', 'area_mm2', 'eq_diameter_mm', 'centroid_x_mm', 'centroid_y_mm', 'necrotic_mm2', 'halo_mm2'].join(',') + '\n' + rows.join('\n') + (rows.length ? '\n' : '');
 }
 const stem = s => s.replace(/[^A-Za-z0-9_\-]+/g, '_').replace(/^_+|_+$/g, '') || 'export';
 const byCode = (a, b) => a.code.localeCompare(b.code) || a.no - b.no;
@@ -1300,11 +1361,11 @@ function serClf(c, ver, clf, lclf) { return clf ? {...serModel(clf), id: clfId(c
 const FEATNAMES = ['R', 'G', 'B', 'L', 'a', 'b', 'saturation', 'excess_green', 'mean_r2_L', 'mean_r2_a', 'mean_r2_b', 'mean_r6_L', 'mean_r6_a', 'mean_r6_b', 'std_r2_L', 'grad_L'];
 const LEGEND = {background: '#000000', healthy: '#00A651', chlorotic: '#FFD400', necrotic: '#D7263D'};
 function leafFiles(all, files) { for (const l of all) { const st = l.imageId; files.push({name: 'masks/' + st + '.png', data: l.mask}); if (l.img) files.push({name: 'images/' + st + '.jpg', data: l.img}); if (l.orig) { const ext = (l.orig.name.match(/\.[A-Za-z0-9]+$/) || ['.jpg'])[0]; files.push({name: 'originals/' + st + ext, data: l.orig.buf}); } } }
-async function actCsv() { const all = (await DB.leavesOf(S.id)).sort(byCode); await saveFile(stem(S.name) + '.csv', new Blob([csvOf(all)], {type: 'text/csv'})); }
+async function actCsv() { const all = await withLesions((await DB.leavesOf(S.id)).sort(byCode), S.lesionDef); await saveFile(stem(S.name) + '.csv', new Blob([csvOf(all)], {type: 'text/csv'})); }
 async function actZip() {
   busy('Building ZIP…', .3); await tick();
-  const all = (await DB.leavesOf(S.id)).sort(byCode), enc = new TextEncoder(), files = [];
-  files.push({name: 'ratings.csv', data: enc.encode(csvOf(all))}); leafFiles(all, files);
+  const all = await withLesions((await DB.leavesOf(S.id)).sort(byCode), S.lesionDef), enc = new TextEncoder(), files = [];
+  files.push({name: 'ratings.csv', data: enc.encode(csvOf(all))}); if (all.some(l => l.card)) files.push({name: 'lesions.csv', data: enc.encode(lesionsCsv(all))}); leafFiles(all, files);
   files.push({name: 'classifier.json', data: enc.encode(JSON.stringify(serClf({id: S.clfRef.id, name: S.clfRef.name, crop: S.crop, inputMode: S.inputMode, pxPerMm: S.pxPerMm, lesionDef: S.lesionDef}, S.clfRef.version, S.clf, S.leafClf)))});
   files.push({name: 'session.json', data: enc.encode(JSON.stringify({id: S.id, name: S.name, crop: S.crop, rater: S.rater, created: S.created, keep: S.keep, lastCode: S.lastCode, counters: S.counters, nextLeafId: S.nextLeafId || '', leafIds: S.leafIds || [], inputMode: S.inputMode || 'standard', pxPerMm: S.pxPerMm || null, lesionDef: S.lesionDef || {...LESION_DEFAULT}, app_version: APP_VERSION, engine: ENGINE, classifier: S.clfRef, analysis_max_side_px: MAXSIDE, mask_legend: LEGEND, features: FEATNAMES, leaves: all.map(leafMeta)}, null, 1))});
   const blob = makeZip(files); idle(); await saveFile(stem(S.name) + '.zip', blob);
@@ -1318,7 +1379,7 @@ async function actClfZip() {
   const blob = makeZip(files); idle(); await saveFile(stem(C.name) + '-classifier.zip', blob);
 }
 
-const leafMeta = l => ({card: l.card || null, cc: l.cc || null, panorama: !!l.panorama, pxPerMm: l.pxPerMm || null, segMethod: l.segMethod || 'colour', id: l.id, leafId: l.leafId || '', kind: l.kind, code: l.code, no: l.no, imageId: l.imageId, time: l.time, clfVersion: l.clfVersion, clfId: l.clfId, w: l.w, h: l.h, counts: l.counts, autoCounts: l.autoCounts, corrected: l.corrected, notes: l.notes || '', flags: l.flags || [], origName: l.orig ? l.orig.name : null, origType: l.orig ? l.orig.type : null});
+const leafMeta = l => ({lesions: l.lesionsAtExport ? null : (l.lesions || null), card: l.card || null, cc: l.cc || null, panorama: !!l.panorama, pxPerMm: l.pxPerMm || null, segMethod: l.segMethod || 'colour', id: l.id, leafId: l.leafId || '', kind: l.kind, code: l.code, no: l.no, imageId: l.imageId, time: l.time, clfVersion: l.clfVersion, clfId: l.clfId, w: l.w, h: l.h, counts: l.counts, autoCounts: l.autoCounts, corrected: l.corrected, notes: l.notes || '', flags: l.flags || [], origName: l.orig ? l.orig.name : null, origType: l.orig ? l.orig.type : null});
 const zSamples = (z, a, b) => { const X = z[a], y = z[b]; return X && y && y.length ? {X: new Float32Array(X.buffer.slice(X.byteOffset, X.byteOffset + X.byteLength)), y: new Uint8Array(y)} : emptySamples(); };
 function deserClf(j) { if (!j || !j.trees) return null; return {engine: j.engine || ENGINE, F: j.F || F, trees: j.trees.map(t => ({f: Int8Array.from(t.f), t: Float32Array.from(t.t), l: Int32Array.from(t.l), r: Int32Array.from(t.r), p: Float32Array.from(t.p)})), trainedAt: j.trainedAt, counts: j.counts}; }
 async function rebuildLeaves(z, sid, metas) {
@@ -1411,7 +1472,7 @@ $('#zipInput').addEventListener('change', e => { const f = e.target.files && e.t
 $('#batchInput').addEventListener('change', e => { if (e.target.files && e.target.files.length && S) runBatch(e.target.files); });
 
 // test hook: pure functions for tests/*.html, only when the page is opened with #selftest
-if (location.hash === '#selftest') window.__LR = {CARD_V1, cardCanvas, detectCard, analyzeCard, resampleCrop, polyMask, readCard, readPatches, fitGains, applyGains, toSrgb8, cardCandidates, cardQuads, grabRegion, refineFid, checkBar, homography, hApply, hScale, decode, mkCanvas, GLUT, lstar8};
+if (location.hash === '#selftest') window.__LR = {CARD_V1, cardCanvas, detectCard, analyzeCard, resampleCrop, polyMask, readCard, readPatches, fitGains, applyGains, toSrgb8, cardCandidates, cardQuads, grabRegion, refineFid, checkBar, homography, hApply, hScale, decode, mkCanvas, GLUT, lstar8, findLesions, lesionRecord, lesionStats, labelsFromMaskData, LESION_DEFAULT};
 DB.open().then(async ok => { try { if (ok && navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {} }).then(migrate).then(() => viewHome('rate'));
 })();
 </script>

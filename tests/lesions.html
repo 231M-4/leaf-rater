@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lesion tests</title>
+<style>
+:root{--bg:#fff;--ink:#111;--ok:#1a7f37;--bad:#b42318}
+@media (prefers-color-scheme: dark){:root{--bg:#111;--ink:#eee;--ok:#4ac26b;--bad:#ff8b7b}}
+body{background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif;margin:0;padding:16px}
+pre{white-space:pre-wrap;font:12px ui-monospace,Menlo,monospace}.ok{color:var(--ok)}.bad{color:var(--bad)}iframe{display:none}
+</style></head><body>
+<h1 style="font-size:18px">Lesion measurement on hand-built masks</h1>
+<p>Spec 001 phase C. Masks are drawn directly (0 background, 1 healthy, 2 chlorotic, 3 necrotic), so this checks the lesion rules, not the classifier.</p>
+<pre id="out">Loading the app…</pre>
+<iframe id="app" src="../index.html#selftest"></iframe>
+<script>
+(async () => {
+  const out = document.getElementById('out'), fr = document.getElementById('app'); await new Promise(r => fr.addEventListener('load', r));
+  let LR = null; for (let k = 0; k < 100 && !LR; k++) { LR = fr.contentWindow.__LR; if (!LR) await new Promise(r => setTimeout(r, 50)); }
+  if (!LR) { out.textContent = 'No test hook.'; return; }
+  const W = 600, H = 400, PPM = 5, lines = [], res = [];
+  const mask = () => new Uint8Array(W * H).fill(1);
+  const disc = (m, cx, cy, r, c, only) => { for (let y = Math.floor(cy - r - 1); y <= cy + r + 1; y++) for (let x = Math.floor(cx - r - 1); x <= cx + r + 1; x++) if (x >= 0 && y >= 0 && x < W && y < H && (x + .5 - cx) ** 2 + (y + .5 - cy) ** 2 <= r * r && (only == null || m[y * W + x] === only)) m[y * W + x] = c; };
+  const check = (name, ok, detail) => { res.push(ok); lines.push(`${ok ? '✓' : '✗'} ${name}: ${detail}`); };
+  const nec = {type: 'necrotic', haloMm: 1, haloPx: 3, minLesionMm2: .25, minLesionPx: 4}, halo = Object.assign({}, nec, {type: 'necrotic+halo'});
+  // 1. disc areas at 5 px/mm
+  for (const d of [1, 2, 4, 10]) { const m = mask(); disc(m, 300, 200, d / 2 * PPM, 3); const r = LR.findLesions(m, W, H, nec, PPM), a = r.list[0] ? r.list[0].px / PPM / PPM : 0, e = Math.PI * d * d / 4, err = (a / e - 1) * 100;
+    check(`disc ${d} mm`, r.list.length === 1 && (d < 2 || Math.abs(err) < 5), `${r.list.length} lesion, ${a.toFixed(2)} mm² vs ${e.toFixed(2)} (${err.toFixed(1)}%)`); }
+  // 2. touching discs merge; separate ones do not
+  { const m = mask(); disc(m, 200, 200, 15, 3); disc(m, 229, 200, 15, 3); disc(m, 400, 200, 15, 3); const r = LR.findLesions(m, W, H, nec, PPM); check('touching lesions merge', r.list.length === 2, `${r.list.length} lesions (expected 2)`); }
+  // 3. 8-connectivity: diagonal neighbours join
+  { const m = mask(); for (let k = 0; k < 10; k++) m[(100 + k) * W + 100 + k] = 3; const r = LR.findLesions(m, W, H, Object.assign({}, nec, {minLesionMm2: 0}), PPM); check('diagonal pixels are one lesion', r.list.length === 1, `${r.list.length} lesion(s)`); }
+  // 4. minimum size: 0.25 mm² = 6.25 px at 5 px/mm
+  { const m = mask(); for (const [x, n] of [[50, 4], [100, 6], [150, 7], [200, 12]]) for (let k = 0; k < n; k++) m[100 * W + x + k] = 3; const r = LR.findLesions(m, W, H, nec, PPM); check('minimum size 0.25 mm²', r.list.length === 2, `${r.list.length} kept of specks of 4, 6, 7, 12 px (expected 2)`); }
+  // 5. halo: 4 mm necrotic core, chlorotic ring to 8 mm; a 1 mm halo should add pi*(3^2-2^2) = 15.7 mm²
+  { const m = mask(); disc(m, 300, 200, 4 * PPM, 2); disc(m, 300, 200, 2 * PPM, 3); const r = LR.findLesions(m, W, H, halo, PPM), l = r.list[0], hm = l.halo / PPM / PPM, e = Math.PI * (9 - 4), err = (hm / e - 1) * 100;
+    check('1 mm halo on a 4 mm core', r.list.length === 1 && Math.abs(err) < 8, `halo ${hm.toFixed(2)} mm² vs ${e.toFixed(2)} (${err.toFixed(1)}%), core ${(l.nec / PPM / PPM).toFixed(2)} mm²`);
+    const r0 = LR.findLesions(m, W, H, nec, PPM); check('necrotic-only ignores the ring', r0.list[0].halo === 0 && r0.list[0].px === l.nec, `${r0.list[0].px} px`); }
+  // 6. halos bridge two cores 1.6 mm apart through chlorotic tissue; with necrotic only they stay apart
+  { const m = mask(); disc(m, 300, 200, 40, 2, 1); disc(m, 292, 200, 4, 3); disc(m, 308, 200, 4, 3); const a = LR.findLesions(m, W, H, halo, PPM).list.length, b = LR.findLesions(m, W, H, nec, PPM).list.length; check('halos merge nearby cores', a === 1 && b === 2, `with halo ${a}, without ${b}`); }
+  // 7. halo does not jump over healthy tissue
+  { const m = mask(); disc(m, 300, 200, 5, 3); disc(m, 312, 200, 3, 2); const l = LR.findLesions(m, W, H, halo, PPM).list[0]; check('halo needs a chlorotic path', l.halo === 0, `halo ${l.halo} px`); }
+  // 8. standard mode: pixels
+  { const m = mask(); for (const [x, n] of [[50, 3], [100, 4], [150, 9]]) for (let k = 0; k < n; k++) m[100 * W + x + k] = 3; const r = LR.findLesions(m, W, H, nec, null); check('standard mode, min 4 px', r.list.length === 2, `${r.list.length} kept (expected 2)`);
+    const rec = LR.lesionRecord(m, W, H, halo, null); check('definition string, standard', rec.def === 'necrotic+halo;halo=3px;min=4px', rec.def); }
+  { const rec = LR.lesionRecord(mask(), W, H, halo, PPM); check('definition string, card', /^necrotic\+halo;halo=1(\.0)?mm;min=0\.25mm2$/.test(rec.def), rec.def + `, ${rec.list.length} lesions on a healthy leaf`); }
+  // 9. statistics
+  { const st = LR.lesionStats({list: [[25], [50], [100], [200]]}, PPM); check('mean/median/max', Math.abs(st.mean - 3.75) < 1e-9 && Math.abs(st.median - 3) < 1e-9 && st.max === 8, JSON.stringify(st)); }
+  // 10. speed on a 0.6 MP leaf with many lesions
+  { const w = 900, h = 667, m = new Uint8Array(w * h).fill(1); let s = 7; const rnd = () => (s = s * 16807 % 2147483647) / 2147483647;
+    for (let k = 0; k < 400; k++) { const cx = rnd() * w, cy = rnd() * h, r = 2 + rnd() * 12; for (let y = Math.floor(cy - r * 2); y <= cy + r * 2; y++) for (let x = Math.floor(cx - r * 2); x <= cx + r * 2; x++) if (x >= 0 && y >= 0 && x < w && y < h) { const d2 = (x - cx) ** 2 + (y - cy) ** 2; if (d2 <= r * r) m[y * w + x] = 3; else if (d2 <= 4 * r * r && m[y * w + x] === 1) m[y * w + x] = 2; } }
+    const t = performance.now(), r = LR.findLesions(m, w, h, halo, PPM), ms = performance.now() - t; check('speed, 0.6 MP with halo', ms < 400, `${ms.toFixed(0)} ms, ${r.list.length} lesions`); }
+  const pass = res.every(Boolean); out.innerHTML = `<b class="${pass ? 'ok' : 'bad'}">${pass ? 'PASS' : 'FAIL'}</b>\n` + lines.join('\n'); window.__results = {pass, lines};
+})();
+</script>
+</body></html>

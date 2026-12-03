@@ -162,7 +162,7 @@ const keyed = () => S.groupMode === 'split' || S.tracked;
 const unitWord = n => S.tracked ? (n === 1 ? 'leaf' : 'leaves') : S.groupMode === 'split' ? (n === 1 ? 'replicate' : 'replicates') : (n === 1 ? 'leaf' : 'leaves');
 let nextId = 1;
 const VAR_LABEL = {pct_diseased: 'Diseased leaf area (%)', pct_chlorotic: 'Chlorotic leaf area (%)', pct_necrotic: 'Necrotic leaf area (%)', auto_pct_diseased: 'Diseased leaf area before manual correction (%)'};
-const VAR_SKIP = new Set(['leaf_no', 'leaf_id', 'analysis_width_px', 'analysis_height_px', 'app_version', 'classifier_id', 'engine', 'session', 'rater', 'image_id', 'notes', 'flags']);
+const VAR_SKIP = new Set(['leaf_no', 'leaf_id', 'analysis_width_px', 'analysis_height_px', 'app_version', 'classifier_id', 'engine', 'session', 'rater', 'image_id', 'notes', 'flags', 'input_mode', 'colour_correction', 'card_detected', 'panorama', 'lesion_definition']);
 const varLabel = v => VAR_LABEL[v] || v;
 const isPct = v => /pct|percent|%/i.test(v);
 

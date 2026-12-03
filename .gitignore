@@ -1,0 +1,22 @@
+# macOS
+.DS_Store
+
+# Sample photos are research data and stay on this Mac only.
+# Claude Code can still read them locally for testing.
+samples/
+*.png
+*.jpg
+*.jpeg
+*.heic
+!docs/**/*.png
+!icons/*.png
+
+# Exports produced while testing
+*.zip
+exports/
+test-output/
+
+# Editors and tooling
+.vscode/
+.idea/
+node_modules/

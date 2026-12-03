@@ -20,8 +20,9 @@ Design discussion and decisions happen in a separate Claude project ("Leaf rater
 5. **Do not break the CSV contract.** The Grapher and my analyses depend on these column names. Add new columns only at the end, before `flags, notes`, and never rename or remove existing ones:
    `session, crop, rater, datetime, treatment_code, leaf_no, leaf_id, image_id, leaf_px, healthy_px, chlorotic_px, necrotic_px, pct_chlorotic, pct_necrotic, pct_diseased, auto_pct_diseased, manually_corrected, classifier_id, engine, app_version, analysis_width_px, analysis_height_px, working_image_kept, original_kept, leaf_detection, flags, notes`
 6. **Mask legend (exports):** background `#000000`, healthy `#00A651`, chlorotic `#FFD400`, necrotic `#D7263D`. On-screen tints are different on purpose, chosen to contrast with leaf colours: healthy blue, chlorotic purple, necrotic red.
-7. **ZIPs stay backward compatible.** Older classifier and session ZIPs must still import. New fields are optional with sensible defaults.
-8. **Migrations are explicit.** When the stored data shape changes, migrate existing records on load. Never silently drop a user's classifiers or sessions.
+7. **Input modes never mix (from v0.8).** A classifier is either `standard` (no card) or `card` (colour-corrected and resampled to a fixed px/mm from the reference card). Sessions and classifiers must match, and a card session never saves a rating without a detected card; the user is asked to retake. The lesion definition belongs to the classifier and is frozen with it.
+8. **ZIPs stay backward compatible.** Older classifier and session ZIPs must still import. New fields are optional with sensible defaults.
+9. **Migrations are explicit.** When the stored data shape changes, migrate existing records on load. Never silently drop a user's classifiers or sessions.
 
 ## Engine (`rf-pixel-16f`)
 

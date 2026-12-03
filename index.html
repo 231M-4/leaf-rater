@@ -503,6 +503,44 @@ function detectCard(bmp) {
   }
   return {found: false, ok: false, reason, ms: performance.now() - t0};
 }
+/* ---------- colour correction from the card's greys (phase B) ---------- */
+// median of the inner 60% of each patch, sampled through the homography from the photo itself
+function readPatches(bmp, H) {
+  return CARD_V1.patches.map(p => {
+    const mx = (p.x1 - p.x0) * .2, my = (p.y1 - p.y0) * .2, xa = p.x0 + mx, xb = p.x1 - mx, ya = p.y0 + my, yb = p.y1 - my;
+    const q = [[xa, ya], [xb, ya], [xb, yb], [xa, yb]].map(c => hApply(H, c[0], c[1])), xs = q.map(c => c[0]), ys = q.map(c => c[1]);
+    const R = grabRegion(bmp, Math.min(...xs) - 1, Math.min(...ys) - 1, Math.max(...xs) + 1, Math.max(...ys) + 1, 200), vals = [[], [], []];
+    if (R) for (let j = 0; j <= 16; j++) for (let i = 0; i <= 16; i++) {
+      const c = hApply(H, xa + (xb - xa) * i / 16, ya + (yb - ya) * j / 16), r = photoToRegion(R, c[0], c[1]), xi = Math.round(r[0]), yi = Math.round(r[1]);
+      if (xi < 0 || yi < 0 || xi >= R.w || yi >= R.h) continue; const o = (yi * R.w + xi) * 4; for (let k = 0; k < 3; k++) vals[k].push(R.d[o + k]); }
+    const med = vals.map(v => { v.sort((a, b) => a - b); return v.length ? v[v.length >> 1] : 0; });
+    return {n: p.n, rgb8: med, clipped: !vals[0].length || med.some(x => x > 250 || x < 5), lin: med.map(x => GLUT[x])};
+  });
+}
+// diagonal (von Kries) gains: R and B fitted to G through the unclipped W, G1, G2, G3 (assumed neutral),
+// then one exposure gain that puts G2 at L* = 50 (Y = 0.184). Returns null if the patches can't be used.
+function fitGains(P) {
+  const Y = l => .2126 * l[0] + .7152 * l[1] + .0722 * l[2], ys = P.map(p => Y(p.lin));
+  for (let i = 1; i < P.length; i++) if (!P[i].clipped && !P[i - 1].clipped && ys[i] >= ys[i - 1]) return null; // must darken from W to K
+  const use = P.filter(p => p.n !== 'K' && !p.clipped), g2 = P.find(p => p.n === 'G2');
+  if (use.length < 2 || !g2 || g2.clipped) return null;
+  let rr = 0, rg = 0, bb = 0, bg = 0; for (const p of use) { const [r, g, b] = p.lin; rr += r * r; rg += r * g; bb += b * b; bg += b * g; }
+  if (!rr || !bb) return null;
+  const gR = rg / rr, gB = bg / bb, [r, g, b] = g2.lin, e = 0.184 / (.2126 * gR * r + .7152 * g + .0722 * gB * b);
+  if (!isFinite(e) || e <= 0) return null;
+  return {r: gR * e, g: e, b: gB * e, wb: [gR, 1, gB], exposure: e, used: use.map(p => p.n)};
+}
+const toSrgb8 = v => { v = Math.max(0, Math.min(1, v)); return Math.round(255 * (v <= .0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - .055)); };
+function gainLuts(gn) { return [gn.r, gn.g, gn.b].map(k => { const t = new Uint8ClampedArray(256); for (let i = 0; i < 256; i++) t[i] = toSrgb8(GLUT[i] * k); return t; }); }
+function applyGains(d, gn) { const T = gainLuts(gn); for (let i = 0; i < d.length; i += 4) { d[i] = T[0][d[i]]; d[i + 1] = T[1][d[i + 1]]; d[i + 2] = T[2][d[i + 2]]; } return d; }
+// card mode, step 1: find the card and read its greys. ok=false with a reason means: ask for a retake
+function readCard(bmp) {
+  const det = detectCard(bmp); if (!det.found || !det.ok) return det;
+  det.patches = readPatches(bmp, det.H); det.gains = fitGains(det.patches);
+  if (!det.gains) { det.ok = false; det.reason = 'patches'; }
+  return det;
+}
+
 // a flat rendering of card v1 at ppm px/mm (synthetic leaves and tests)
 function cardCanvas(ppm) {
   const C1 = CARD_V1, c = mkCanvas(Math.round(C1.w * ppm), Math.round(C1.h * ppm)), g = c.getContext('2d'), X = x => x * ppm, Y = y => (C1.h - y) * ppm;
@@ -885,6 +923,8 @@ async function analyze(src, clf, quiet, lclf, card) {
   const say = quiet ? () => {} : busy;
   const bmp = src instanceof Blob ? await decode(src) : src, rot = bmp.width > bmp.height * 1.6, sc = Math.min(1, MAXSIDE / Math.max(bmp.width, bmp.height), Math.sqrt(MAXPX / (bmp.width * bmp.height))), sw = Math.max(1, Math.round(bmp.width * sc)), sh = Math.max(1, Math.round(bmp.height * sc)), w = rot ? sh : sw, h = rot ? sw : sh;
   const base = mkCanvas(w, h), g = base.getContext('2d', {willReadFrequently: true}); if (rot) { g.translate(w, 0); g.rotate(Math.PI / 2); } g.drawImage(bmp, 0, 0, sw, sh); g.setTransform(1, 0, 0, 1, 0, 0); if (bmp.close) bmp.close();
+  let baseOrig = null, cc = null;
+  if (card && card.gains) { baseOrig = mkCanvas(w, h); baseOrig.getContext('2d').drawImage(base, 0, 0); const im = g.getImageData(0, 0, w, h); applyGains(im.data, card.gains); g.putImageData(im, 0, 0); cc = {r: card.gains.r, g: card.gains.g, b: card.gains.b, wb: card.gains.wb, exposure: card.gains.exposure, used: card.gains.used}; }
   const toWork = (x, y) => rot ? [w - y * sc, x * sc] : [x * sc, y * sc];
   let cardInfo = null, excl = null;
   if (card && card.found) { const poly = card.poly.map(p => toWork(p[0], p[1])); excl = polyMask(w, h, poly, 2 * card.pxPerMm * sc); cardInfo = {poly, pxPerMmPhoto: card.pxPerMm, pxPerMmWork: card.pxPerMm * sc, skew: card.skew}; }
@@ -894,7 +934,7 @@ async function analyze(src, clf, quiet, lclf, card) {
   const seg = await segmentAuto(feat, w, h, lclf || null, null, quiet, excl), labels = new Uint8Array(w * h);
   await classify(clf, feat, seg.mask, labels, w, h, 'Classifying tissue…', quiet);
   const warn = []; if (seg.frac < .04) warn.push('Very little leaf was found. Check the background contrast, or outline the leaf with the Leaf brush.'); if (seg.frac > .9) warn.push('Almost the whole frame was read as leaf. Use a plain background that contrasts with the leaf.'); if (seg.edge > 40) warn.push('The leaf touches the frame edge, so part of it may be missing from the rating.');
-  return {w, h, base, feat, leaf: seg.mask, labels, warn, bg: seg.bg, segMethod: seg.method, card: cardInfo, excl, panorama: rot};
+  return {w, h, base, feat, leaf: seg.mask, labels, warn, bg: seg.bg, segMethod: seg.method, card: cardInfo, excl, panorama: rot, baseOrig, cc};
 }
 function countOf(labels) { const c = [0, 0, 0, 0]; for (let i = 0; i < labels.length; i++) c[labels[i]]++; return c; }
 function pcts(c) { const leaf = c[1] + c[2] + c[3] || 1; return {chl: 100 * c[2] / leaf, nec: 100 * c[3] / leaf, dis: 100 * (c[2] + c[3]) / leaf, leaf: c[1] + c[2] + c[3]}; }
@@ -902,9 +942,9 @@ function overlayCanvas(A) { const c = mkCanvas(A.w, A.h), g = c.getContext('2d')
 async function maskPng(A) { const c = mkCanvas(A.w, A.h), g = c.getContext('2d'), im = g.createImageData(A.w, A.h), d = im.data; for (let i = 0; i < A.labels.length; i++) { const l = A.labels[i], o = i * 4; if (l) { const q = CLS[l].rgb; d[o] = q[0]; d[o + 1] = q[1]; d[o + 2] = q[2]; } d[o + 3] = 255; } g.putImageData(im, 0, 0); return await (await toBlob(c, 'image/png')).arrayBuffer(); }
 function thumbOf(A) { const s = 160 / Math.max(A.w, A.h), c = mkCanvas(Math.round(A.w * s), Math.round(A.h * s)), g = c.getContext('2d'); g.drawImage(A.base, 0, 0, c.width, c.height); g.drawImage(overlayCanvas(A), 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', .7); }
 async function buildRecord(A, opts) {
-  const counts = countOf(A.labels), rec = opts.rec || {id: uid(), sid: opts.sid, kind: opts.kind, code: opts.code, no: opts.no, imageId: opts.code + '-' + pad3(opts.no), time: new Date().toISOString(), clfVersion: opts.clfVersion, clfId: opts.clfId, w: A.w, h: A.h, autoCounts: A.auto || counts, img: null, orig: null, flags: A.warn || [], segMethod: A.segMethod || 'colour', card: A.card || null, panorama: !!A.panorama};
+  const counts = countOf(A.labels), rec = opts.rec || {id: uid(), sid: opts.sid, kind: opts.kind, code: opts.code, no: opts.no, imageId: opts.code + '-' + pad3(opts.no), time: new Date().toISOString(), clfVersion: opts.clfVersion, clfId: opts.clfId, w: A.w, h: A.h, autoCounts: A.auto || counts, img: null, orig: null, flags: A.warn || [], segMethod: A.segMethod || 'colour', card: A.card || null, panorama: !!A.panorama, cc: A.cc || null};
   rec.counts = counts; rec.pct = pcts(counts); rec.corrected = !!A.corrected; rec.mask = await maskPng(A); rec.thumb = thumbOf(A); rec.notes = opts.notes ?? rec.notes ?? ''; if (opts.leafId !== undefined) rec.leafId = opts.leafId; else if (rec.leafId === undefined) rec.leafId = '';
-  if (!opts.rec && opts.keep) rec.img = await (await toBlob(A.base, 'image/jpeg', .88)).arrayBuffer();
+  if (!opts.rec && opts.keep) rec.img = await (await toBlob(A.baseOrig || A.base, 'image/jpeg', .88)).arrayBuffer(); // card mode: uncorrected; the gains are in rec.cc
   if (opts.keepOrig && !rec.orig && A.orig) rec.orig = {buf: await A.orig.arrayBuffer(), name: A.origName || 'image.jpg', type: A.orig.type || 'image/jpeg'}; if (opts.keepOrig === false) rec.orig = null;
   await DB.put('leaves', rec); return rec;
 }
@@ -917,7 +957,7 @@ async function openImage(source, kind) {
     busy('Reading image…', .05); await tick();
     let blob = source; if (source instanceof HTMLCanvasElement) blob = await toBlob(source, 'image/jpeg', .92);
     const cardMode = isCard(mode === 'train' ? C : S); let bmp = blob, card = null;
-    if (cardMode) { busy('Finding the reference card…', .1); await tick(); bmp = await decode(blob); card = detectCard(bmp); if (!card.found || !card.ok) { if (bmp.close) bmp.close(); idle(); viewRetake(card, kind); return; } }
+    if (cardMode) { busy('Finding the reference card…', .1); await tick(); bmp = await decode(blob); card = readCard(bmp); if (!card.found || !card.ok) { if (bmp.close) bmp.close(); idle(); viewRetake(card, kind); return; } }
     const A = await analyze(bmp, kind === 'trainref' ? null : (mode === 'train' ? C.clf : S.clf), false, mode === 'train' ? C.leafClf : S.leafClf, card);
     E = Object.assign(A, {leafId: kind === 'rate' ? S.nextLeafId : '', mode, kind, ltrain: mode === 'train' ? new Uint8Array(A.w * A.h) : null, corrLeaf: [[], []], train: kind === 'calib' ? new Uint8Array(A.w * A.h) : null, tool: kind === 'trainref' ? 'leaf' : 'c2', size: 10, zoom: 1, undo: [], orig: blob, origName: source.name || 'image.jpg', corrected: false, rec: null, auto: countOf(A.labels), notes: '', keepOrig: false, corrPix: [[], [], []]});
     idle(); viewEditor();
@@ -927,11 +967,14 @@ async function reopenLeaf(id) {
   const L = await DB.get('leaves', id); if (!L) return;
   busy('Opening…', .2); await tick();
   const w = L.w, h = L.h, base = mkCanvas(w, h), g = base.getContext('2d', {willReadFrequently: true}); let feat = null;
-  if (L.img) { const bmp = await decode(new Blob([L.img], {type: 'image/jpeg'})); g.drawImage(bmp, 0, 0, w, h); feat = computeFeatures(g.getImageData(0, 0, w, h).data, w, h); } else { g.fillStyle = '#0B0F0D'; g.fillRect(0, 0, w, h); }
+  let baseOrig = null;
+  if (L.img) { const bmp = await decode(new Blob([L.img], {type: 'image/jpeg'})); g.drawImage(bmp, 0, 0, w, h); const im = g.getImageData(0, 0, w, h);
+    if (L.cc) { baseOrig = mkCanvas(w, h); baseOrig.getContext('2d').drawImage(base, 0, 0); applyGains(im.data, L.cc); g.putImageData(im, 0, 0); }
+    feat = computeFeatures(im.data, w, h); } else { g.fillStyle = '#0B0F0D'; g.fillRect(0, 0, w, h); }
   const mb = await decode(new Blob([L.mask], {type: 'image/png'})), mc = mkCanvas(w, h), mg = mc.getContext('2d'); mg.drawImage(mb, 0, 0); const md = mg.getImageData(0, 0, w, h).data;
   const labels = new Uint8Array(w * h), leaf = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) { const r = md[i * 4], gg = md[i * 4 + 1]; const c = (r < 60 && gg < 60) ? 0 : (r < 100 ? 1 : (gg > 120 ? 2 : 3)); labels[i] = c; leaf[i] = c ? 1 : 0; }
-  E = {leafId: L.leafId || '', mode: 'rate', kind: L.kind === 'reference' ? 'ref' : 'rate', w, h, base, feat, leaf, labels, train: null, tool: 'c2', size: 10, zoom: 1, undo: [], warn: (L.flags || []).concat(L.img ? [] : ['The photo was not kept for this leaf, so only the mask is shown.']), orig: null, corrected: L.corrected, auto: L.autoCounts, notes: L.notes || '', keepOrig: !!L.orig, rec: L, noImg: !L.img, corrPix: [[], [], []], corrLeaf: [[], []], ltrain: null, segMethod: L.segMethod, card: L.card || null};
+  E = {leafId: L.leafId || '', mode: 'rate', kind: L.kind === 'reference' ? 'ref' : 'rate', w, h, base, feat, leaf, labels, train: null, tool: 'c2', size: 10, zoom: 1, undo: [], warn: (L.flags || []).concat(L.img ? [] : ['The photo was not kept for this leaf, so only the mask is shown.']), orig: null, corrected: L.corrected, auto: L.autoCounts, notes: L.notes || '', keepOrig: !!L.orig, rec: L, noImg: !L.img, corrPix: [[], [], []], corrLeaf: [[], []], ltrain: null, segMethod: L.segMethod, card: L.card || null, baseOrig, cc: L.cc || null};
   E.excl = E.card && E.card.poly ? polyMask(w, h, E.card.poly, 2 * (E.card.pxPerMmWork || 0)) : null; E.bg = feat ? borderBg(feat, w, h, E.excl) : null;
   idle(); viewEditor();
 }
@@ -954,7 +997,7 @@ async function runBatch(files) {
   let id = cleanId($('#leafid') ? $('#leafid').value : ''); const used = new Set(S.leafIds || []), made = [], skipped = [], cardMode = isCard(S);
   for (const [fi, f] of list.entries()) {
     busy(`Rating ${fi + 1} of ${list.length}: ${f.name}`, fi / list.length); await tick();
-    try { let src = f, card = null; if (cardMode) { src = await decode(f); card = detectCard(src); if (!card.found || !card.ok) { if (src.close) src.close(); skipped.push({name: f.name, reason: card.reason || 'nocard'}); continue; } }
+    try { let src = f, card = null; if (cardMode) { src = await decode(f); card = readCard(src); if (!card.found || !card.ok) { if (src.close) src.close(); skipped.push({name: f.name, reason: card.reason || 'nocard'}); continue; } }
       const A = await analyze(src, S.clf, true, S.leafClf, card); A.orig = f; A.origName = f.name; const no = (S.counters[code] || 0) + 1; const rec = await buildRecord(A, {sid: S.id, kind: 'rate', code, no, clfVersion: S.clfRef.version, clfId: S.clfRef.clfId, keep: S.keep, notes: 'batch: ' + f.name, leafId: id}); made.push(rec.id); S.counters[code] = no; if (id) { used.add(id); id = suggestNext(id, used); } if (A.warn.length) flagged++; done++; await saveS(); }
     catch (e) { failed++; console.error(e); }
   }
@@ -1008,7 +1051,7 @@ function viewEditor() {
     ${E.warn.map(w => `<div class="note">${esc(w)}</div>`).join('')}
     ${k !== 'trainref' ? `<div class="stats" id="stats"></div>` : ''}
     <div class="stageout"><div class="stage" id="stage"><div class="wrap" id="wrap"><canvas id="cvBase"></canvas><canvas id="cvOv" class="ov"></canvas><canvas id="cvCard" class="ov" style="pointer-events:none" ${E.card ? '' : 'hidden'}></canvas></div></div>
-      <div class="float"><label class="fslider" aria-label="Tint"><input type="range" id="opac" min="0" max="100" value="70">tint</label><button type="button" id="peek" aria-label="Hold to hide tint" title="Hold to see the bare photo">👁</button><button type="button" data-act="undo" aria-label="Undo">↶</button></div></div>
+      <div class="float"><label class="fslider" aria-label="Tint"><input type="range" id="opac" min="0" max="100" value="70">tint</label><button type="button" id="peek" aria-label="Hold to hide tint" title="${E.baseOrig ? 'Hold to see the original, uncorrected photo' : 'Hold to see the bare photo'}">👁</button><button type="button" data-act="undo" aria-label="Undo">↶</button></div></div>
     <p class="muted" style="font-size:13.5px">${hint}</p>
     <div class="tools" role="toolbar" aria-label="Brushes">${tools.map(t => `<button class="tool" data-tool="${t[0]}" aria-pressed="${E.tool === t[0]}">${t[2] ? `<i class="sw" style="background:${t[2]};margin:0"></i>` : ''}${t[1]}</button>`).join('')}</div>
     <div class="ctrl"><label>Brush size <input type="range" id="size" min="2" max="40" value="${E.size}"></label></div>
@@ -1018,7 +1061,8 @@ function viewEditor() {
   $('#size').addEventListener('input', e => E.size = +e.target.value);
   $('#opac').addEventListener('input', e => co.style.opacity = E.noImg ? 1 : e.target.value / 100);
   const setZoom = z => { const st = $('#stage'), fx = (st.scrollLeft + st.clientWidth / 2) / st.scrollWidth, fy = (st.scrollTop + st.clientHeight / 2) / st.scrollHeight; E.zoom = Math.min(6, Math.max(1, z)); $('#wrap').style.width = (E.zoom * 100) + '%'; st.scrollLeft = fx * st.scrollWidth - st.clientWidth / 2; st.scrollTop = fy * st.scrollHeight - st.clientHeight / 2; };
-  const pk = $('#peek'), peekOn = e => { e.preventDefault(); co.style.opacity = 0; pk.setAttribute('aria-pressed', 'true'); }, peekOff = () => { co.style.opacity = E.noImg ? 1 : $('#opac').value / 100; pk.setAttribute('aria-pressed', 'false'); };
+  const showBase = orig => cb.getContext('2d').drawImage(orig && E.baseOrig ? E.baseOrig : E.base, 0, 0);
+  const pk = $('#peek'), peekOn = e => { e.preventDefault(); co.style.opacity = 0; showBase(true); pk.setAttribute('aria-pressed', 'true'); }, peekOff = () => { co.style.opacity = E.noImg ? 1 : $('#opac').value / 100; showBase(false); pk.setAttribute('aria-pressed', 'false'); };
   pk.addEventListener('pointerdown', peekOn); pk.addEventListener('pointerup', peekOff); pk.addEventListener('pointercancel', peekOff); pk.addEventListener('pointerleave', peekOff);
   let last = null;
   const pos = e => { const r = co.getBoundingClientRect(); return [(e.clientX - r.left) * E.w / r.width, (e.clientY - r.top) * E.h / r.height]; };
@@ -1224,7 +1268,7 @@ async function actClfZip() {
   const blob = makeZip(files); idle(); await saveFile(stem(C.name) + '-classifier.zip', blob);
 }
 
-const leafMeta = l => ({segMethod: l.segMethod || 'colour', id: l.id, leafId: l.leafId || '', kind: l.kind, code: l.code, no: l.no, imageId: l.imageId, time: l.time, clfVersion: l.clfVersion, clfId: l.clfId, w: l.w, h: l.h, counts: l.counts, autoCounts: l.autoCounts, corrected: l.corrected, notes: l.notes || '', flags: l.flags || [], origName: l.orig ? l.orig.name : null, origType: l.orig ? l.orig.type : null});
+const leafMeta = l => ({card: l.card || null, cc: l.cc || null, panorama: !!l.panorama, segMethod: l.segMethod || 'colour', id: l.id, leafId: l.leafId || '', kind: l.kind, code: l.code, no: l.no, imageId: l.imageId, time: l.time, clfVersion: l.clfVersion, clfId: l.clfId, w: l.w, h: l.h, counts: l.counts, autoCounts: l.autoCounts, corrected: l.corrected, notes: l.notes || '', flags: l.flags || [], origName: l.orig ? l.orig.name : null, origType: l.orig ? l.orig.type : null});
 const zSamples = (z, a, b) => { const X = z[a], y = z[b]; return X && y && y.length ? {X: new Float32Array(X.buffer.slice(X.byteOffset, X.byteOffset + X.byteLength)), y: new Uint8Array(y)} : emptySamples(); };
 function deserClf(j) { if (!j || !j.trees) return null; return {engine: j.engine || ENGINE, F: j.F || F, trees: j.trees.map(t => ({f: Int8Array.from(t.f), t: Float32Array.from(t.t), l: Int32Array.from(t.l), r: Int32Array.from(t.r), p: Float32Array.from(t.p)})), trainedAt: j.trainedAt, counts: j.counts}; }
 async function rebuildLeaves(z, sid, metas) {
@@ -1234,7 +1278,7 @@ async function rebuildLeaves(z, sid, metas) {
     const origKey = Object.keys(z).find(k => k.startsWith('originals/' + st + '.'));
     const rec = {...m, sid, mask: mask.buffer.slice(mask.byteOffset, mask.byteOffset + mask.byteLength), img: img ? img.buffer.slice(img.byteOffset, img.byteOffset + img.byteLength) : null, orig: origKey ? {buf: z[origKey].buffer.slice(z[origKey].byteOffset, z[origKey].byteOffset + z[origKey].byteLength), name: m.origName || origKey.slice(10), type: m.origType || 'image/jpeg'} : null};
     delete rec.origName; delete rec.origType; rec.pct = pcts(rec.counts);
-    const c = mkCanvas(m.w, m.h), g = c.getContext('2d'); if (rec.img) g.drawImage(await decode(new Blob([rec.img], {type: 'image/jpeg'})), 0, 0, m.w, m.h); else { g.fillStyle = '#0B0F0D'; g.fillRect(0, 0, m.w, m.h); }
+    const c = mkCanvas(m.w, m.h), g = c.getContext('2d', {willReadFrequently: true}); if (rec.img) { g.drawImage(await decode(new Blob([rec.img], {type: 'image/jpeg'})), 0, 0, m.w, m.h); if (m.cc) { const im = g.getImageData(0, 0, m.w, m.h); applyGains(im.data, m.cc); g.putImageData(im, 0, 0); } } else { g.fillStyle = '#0B0F0D'; g.fillRect(0, 0, m.w, m.h); }
     const mb = await decode(new Blob([rec.mask], {type: 'image/png'})), mc = mkCanvas(m.w, m.h), mg = mc.getContext('2d'); mg.drawImage(mb, 0, 0); const md = mg.getImageData(0, 0, m.w, m.h).data, labels = new Uint8Array(m.w * m.h);
     for (let i = 0; i < labels.length; i++) { const r = md[i * 4], gg = md[i * 4 + 1]; labels[i] = (r < 60 && gg < 60) ? 0 : (r < 100 ? 1 : (gg > 120 ? 2 : 3)); }
     rec.thumb = thumbOf({w: m.w, h: m.h, base: c, labels}); recs.push(rec);
@@ -1317,7 +1361,7 @@ $('#zipInput').addEventListener('change', e => { const f = e.target.files && e.t
 $('#batchInput').addEventListener('change', e => { if (e.target.files && e.target.files.length && S) runBatch(e.target.files); });
 
 // test hook: pure functions for tests/*.html, only when the page is opened with #selftest
-if (location.hash === '#selftest') window.__LR = {CARD_V1, cardCanvas, detectCard, cardCandidates, cardQuads, grabRegion, refineFid, checkBar, homography, hApply, hScale, decode, mkCanvas, GLUT, lstar8};
+if (location.hash === '#selftest') window.__LR = {CARD_V1, cardCanvas, detectCard, readCard, readPatches, fitGains, applyGains, toSrgb8, cardCandidates, cardQuads, grabRegion, refineFid, checkBar, homography, hApply, hScale, decode, mkCanvas, GLUT, lstar8};
 DB.open().then(async ok => { try { if (ok && navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {} }).then(migrate).then(() => viewHome('rate'));
 })();
 </script>

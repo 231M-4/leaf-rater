@@ -56,15 +56,19 @@ iframe{display:none}
     if (opts.blur) { const c2 = document.createElement('canvas'); c2.width = W; c2.height = Hh; const g2 = c2.getContext('2d'); g2.filter = `blur(${opts.blur}px)`; g2.drawImage(cv, 0, 0); return {cv: c2, Ht, poly}; }
     return {cv, Ht, poly};
   }
+  const fl = t => t > .008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116;
+  const toLab = (r, g, b) => { const X = fl((.4124 * r + .3576 * g + .1805 * b) / .95047), Y = fl(.2126 * r + .7152 * g + .0722 * b), Z = fl((.0193 * r + .1192 * g + .9505 * b) / 1.08883); return [116 * Y - 16, 500 * (X - Y), 200 * (Y - Z)]; };
   const res = [], thumbs = document.getElementById('thumbs');
   for (let k = 0; k < N; k++) {
     const W = Math.round(R(1600, 4000)), scale = R(Math.max(3.2, W / 520), W / 150);
     const o = {W, scale, tilt: R(0, 15) * Math.PI / 180, psi: R(0, 6.283), phi: R(0, 6.283), u: R(.3, .7) * W, v: R(.3, .7) * W * .75, bg: rnd() < .5 ? '#2c5aa0' : '#d9d6cc', gain: [R(.7, 1.3), R(.7, 1.3), R(.7, 1.3)], exp: R(.7, 1.15), noise: R(0, 6), blur: rnd() < .5 ? R(.3, 1.2) : 0};
     // the card must lie fully in frame (with a small margin); otherwise move it toward the centre
     let sc = scene(o); for (let t = 0; t < 8 && sc.poly.some(p => p[0] < .02 * W || p[1] < .02 * W * .75 || p[0] > .98 * W || p[1] > .98 * W * .75); t++) { o.u = (o.u + W / 2) / 2; o.v = (o.v + W * .375) / 2; if (t > 3) o.scale *= .85; sc = scene(o); }
-    const trueScale = LR.hScale(sc.Ht, C1.w / 2, C1.h / 2), det = LR.detectCard(sc.cv);
+    const trueScale = LR.hScale(sc.Ht, C1.w / 2, C1.h / 2), det = LR.readCard(sc.cv);
     const err = det.found ? det.pxPerMm / trueScale - 1 : NaN;
-    res.push({o, k, W, scale: trueScale, tilt: o.tilt * 180 / Math.PI, found: det.found, ok: det.ok, reason: det.reason, err, skew: det.skew, ms: det.ms});
+    // phase B: corrected greys must be neutral (chroma = ΔE from neutral) and G2 at L* 50
+    let dE = NaN, g2L = NaN; if (det.gains) { dE = 0; for (const p of det.patches) { if (p.clipped || p.n === 'K') continue; const lab = toLab(p.lin[0] * det.gains.r, p.lin[1] * det.gains.g, p.lin[2] * det.gains.b); dE = Math.max(dE, Math.hypot(lab[1], lab[2])); if (p.n === 'G2') g2L = lab[0]; } }
+    res.push({o, k, W, scale: trueScale, tilt: o.tilt * 180 / Math.PI, found: det.found, ok: det.ok, reason: det.reason, err, skew: det.skew, ms: det.ms, dE, g2L, gains: det.gains});
     if (!det.found && thumbs.children.length < 12) { const t = document.createElement('canvas'); t.width = 320; t.height = 240; t.getContext('2d').drawImage(sc.cv, 0, 0, 320, 240); t.title = `#${k} ${det.reason}`; thumbs.appendChild(t); }
     if (k % 10 === 9) { out.textContent = `Running… ${k + 1}/${N}`; await new Promise(r => setTimeout(r)); }
   }
@@ -73,11 +77,13 @@ iframe{display:none}
   const found = res.filter(r => r.found), rate = found.length / N, errs = found.map(r => Math.abs(r.err)), maxErr = Math.max(...errs), within = errs.filter(e => e < .01).length / Math.max(1, found.length);
   const ms = res.map(r => r.ms).sort((a, b) => a - b), med = ms[ms.length >> 1];
   const pass1 = rate > .95, pass2 = within === 1, pass3 = occ.every(o => !o.found);
-  const sum = {N, detectionRate: rate, scaleWithin1pct: within, maxScaleErrPct: maxErr * 100, skewRejected: found.filter(r => !r.ok).length, medianMs: med, maxMs: ms[ms.length - 1], occluded: occ, pass: pass1 && pass2 && pass3};
+  const withG = found.filter(r => r.gains), dEs = withG.map(r => r.dE), maxDE = Math.max(...dEs), g2Err = Math.max(...withG.map(r => Math.abs(r.g2L - 50))), noGains = found.filter(r => r.reason === 'patches').length, pass4 = maxDE < 3 && g2Err < 1;
+  const sum = {N, detectionRate: rate, scaleWithin1pct: within, maxScaleErrPct: maxErr * 100, skewRejected: found.filter(r => !r.ok).length, medianMs: med, maxMs: ms[ms.length - 1], occluded: occ, maxDE, g2Err, noGains, pass: pass1 && pass2 && pass3 && pass4};
   out.innerHTML = `<b class="${sum.pass ? 'ok' : 'bad'}">${sum.pass ? 'PASS' : 'FAIL'}</b>\n` +
     `detection ${found.length}/${N} (${(rate * 100).toFixed(1)}%, need > 95%) ${pass1 ? '✓' : '✗'}\n` +
     `scale within 1%: ${(within * 100).toFixed(1)}% of detections, max error ${(maxErr * 100).toFixed(2)}% ${pass2 ? '✓' : '✗'}\n` +
     `occluded fiducial → not detected: ${occ.map(o => o.f + ' ' + (o.found ? 'DETECTED' : 'retake')).join(', ')} ${pass3 ? '✓' : '✗'}\n` +
+    `greys after correction: max ΔE from neutral ${maxDE.toFixed(2)} (need < 3), G2 L* within ${g2Err.toFixed(2)} of 50 ${pass4 ? '✓' : '✗'}; patches unusable (retake): ${noGains}\n` +
     `skew > 10% (retake): ${sum.skewRejected}\n` +
     `detection time median ${med.toFixed(0)} ms, max ${ms[ms.length - 1].toFixed(0)} ms (desktop)\n\n` +
     res.filter(r => !r.found || Math.abs(r.err) >= .01).map(r => `#${r.k} W=${r.W} scale=${r.scale.toFixed(2)} tilt=${r.tilt.toFixed(1)}° → ${r.found ? 'err ' + (r.err * 100).toFixed(2) + '%' : 'not found (' + r.reason + ')'}`).join('\n');

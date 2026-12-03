@@ -4,6 +4,37 @@ Each version is also a git tag (`vX.Y.Z` for the app, `grapher-vX.Y` for the Gra
 
 ## Leaf Rater
 
+### 0.8.0-dev — 3 Dec 2026 (branch `v0.8-reference-card`, not released)
+Spec 001: reference card, colour correction, fixed physical scale, lesion measurements.
+
+**What changed**
+- **Input modes.** A classifier is either *standard* (as before) or *card* (chosen when it is created, cannot change). Sessions ask "Will you use the reference card?" and only offer matching classifiers. A session whose classifier doesn't match is blocked from rating. Existing classifiers and sessions are migrated to *standard*; old ZIPs import as *standard*.
+- **Card detection (card mode).** Finds the four corner squares, uses the hollow one for orientation, fits a homography and checks the scale bar. A photo without a usable card is not rated: the retake screen says why (no card, skew, unreadable greys, too far away, leaf too large). In a batch such photos are skipped, listed, and use no leaf ID.
+- **Colour correction (card mode).** Red and blue gains are fitted to the four greys, and an exposure gain brings G2 to L* 50. The working image is stored uncorrected, with the gains, so a reopened leaf reproduces exactly. The eye button shows the uncorrected photo.
+- **Fixed scale (card mode).** The leaf is cropped and resampled to the classifier's px/mm (default 5), without drawing the full-resolution photo.
+- **Lesions (both modes).** Lesions are counted on the mask at every save (single, batch, corrections). Definition per classifier: necrotic only, or necrotic plus chlorotic halo; minimum size. Touching lesions merge. The editor has a "Show lesions" view that outlines and numbers them.
+- **CSV.** 18 columns added before `flags, notes`, as in the spec. The mm² columns are empty in standard mode. Session ZIPs gain `lesions.csv` (card leaves only). Leaves rated before 0.8 get `lesion_count` computed from the stored mask at export; their row is flagged `lesions computed at export`.
+- **Grapher.** Skips the new text columns. "Exclude flagged leaves" ignores the `lesions computed at export` note.
+
+**Decisions taken in the build plan (differ from or add to the spec)**
+- `minLesionMm2` defaults to 0.25 (spec: 0.05, about one pixel at 5 px/mm, already removed by despeckle).
+- In standard mode the halo is in pixels (`haloPx`, default 3).
+- Lesion mean, median and max include the halo; `lesions.csv` splits necrotic and halo.
+- A photo with fewer px/mm at the card than the classifier uses is a retake ("too far"); the app does not upsample.
+
+**Tested (synthetic and in the app, at 400 px width)**
+- `tests/card-synthetic.html`: 100/100 cards found on two seeds, with tilt up to 15° and ±30% casts. Maximum scale error 0.04%, grey ΔE ≤ 1.1, G2 within 0.02 L*.
+- `tests/card-scale.html`: 100 mm bar and discs of 1–10 mm through the whole pipeline. See the tilt finding below.
+- `tests/lesions.html`: disc areas within 2% from 2 mm up (1 mm: −18%, about 20 px), merging, 8-connectivity, minimum size, halo, definition strings; 15 ms on a 0.6 MP leaf.
+- Regression against v0.7.1, same origin and same database: two real sample photos batch-rated in a standard session with both versions. Masks and working images are identical byte for byte, and the first 25 CSV columns are identical apart from `app_version`. The tissue code (`computeFeatures`, `classify`, `trainRF`, `despeckle`) is unchanged.
+- Card session ZIP round trip (card data, gains, lesions, mode) and the mode guard after import.
+
+**Still open**
+- **Tilt.** Within the 10% skew limit, a uniform scale is not accurate to 1%. Over 100 mm, the error is +0.4% at 1° tilt, +0.8% at 2°, +1.8% at 4° and +3.6% at 8°. Needs a decision: a tighter skew limit (about 1%) or perspective warping.
+- **Halo width** is quantised to whole pixels (0.2 mm at 5 px/mm); a 1 mm halo area reads within ±6%.
+- **Real-photo validation (spec items 2–4)** needs a printed card: ruler at 0°/tilted, disc test sheet, and the control leaf under three lights. The synthetic tests have no lens distortion, glare or real paper.
+- The regression test classifier rated both samples 0% diseased. So tissue classification was checked through the unchanged code, not on diseased leaves.
+
 ### 0.7.1 — 2 Dec 2026
 - Latest pre-repository build. Repository created; no code changes.
 

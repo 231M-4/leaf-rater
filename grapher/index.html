@@ -208,6 +208,8 @@ function numericCols() {
     return n > 0 && k / n >= 0.8;
   });
 }
+// 'lesions computed at export' (Leaf Rater 0.8) is a note on where lesion numbers came from, not a warning about the rating
+const realFlags = f => String(f || '').split(';').map(x => x.trim()).filter(x => x && x !== 'lesions computed at export').length;
 const REP_RE = /^(.*\S)\s*[-_./ ]\s*([^-_./ ]+)$/;
 function initDefaults() {
   const H = allHeaders(), N = numericCols();
@@ -229,7 +231,7 @@ function observations() {
   for (const f of S.files) for (const r of f.rows) {
     const raw = r[S.condCol] || ''; if (!raw) continue;
     if (!S.incRef && raw.toUpperCase() === 'REF') continue;
-    if (S.exFlag && r.flags) continue;
+    if (S.exFlag && realFlags(r.flags)) continue;
     const {cond, rep} = splitCode(raw);
     const id = String(r.leaf_id || '').trim().toUpperCase(); // leaf ID (Leaf Rater 0.7+) names the physical leaf; fall back to rating order
     const leaf = r.leaf_no || r.image_id || '';

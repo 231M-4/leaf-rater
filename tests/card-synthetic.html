@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Card tests</title>
+<style>
+:root{--bg:#fff;--ink:#111;--muted:#555;--ok:#1a7f37;--bad:#b42318}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#111;--ink:#eee;--muted:#aaa;--ok:#4ac26b;--bad:#ff8b7b}}
+:root[data-theme="dark"]{--bg:#111;--ink:#eee;--muted:#aaa;--ok:#4ac26b;--bad:#ff8b7b}
+body{background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif;margin:0;padding:16px}
+pre{white-space:pre-wrap;font:12px ui-monospace,Menlo,monospace}
+.ok{color:var(--ok)}.bad{color:var(--bad)}
+iframe{display:none}
+#thumbs{display:flex;flex-wrap:wrap;gap:6px}#thumbs canvas{width:160px;height:auto;border:1px solid #888}
+</style></head><body>
+<h1 style="font-size:18px">Reference card: synthetic tests</h1>
+<p>Spec 001 validation 1. Renders card v1 with known perspective (tilt up to 15°), scale and colour cast (±30% per channel), blur and noise, then checks detection, scale and the retake path. Add <code>?n=60&seed=1</code> to change the run.</p>
+<pre id="out">Loading the app…</pre>
+<div id="thumbs"></div>
+<iframe id="app" src="../index.html#selftest"></iframe>
+<script>
+(async () => {
+  const out = document.getElementById('out'), log = s => { out.textContent += '\n' + s; };
+  const qs = new URLSearchParams(location.search), N = +(qs.get('n') || 60);
+  let seed = +(qs.get('seed') || 1); const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const R = (a, b) => a + (b - a) * rnd();
+  const fr = document.getElementById('app'); await new Promise(r => fr.addEventListener('load', r));
+  let LR = null; for (let k = 0; k < 100 && !LR; k++) { LR = fr.contentWindow.__LR; if (!LR) await new Promise(r => setTimeout(r, 50)); }
+  if (!LR) { out.textContent = 'The app did not expose its test hook (#selftest).'; return; }
+  out.textContent = 'Running ' + N + ' images…';
+  const C1 = LR.CARD_V1, tex = LR.cardCanvas(12), tg = tex.getContext('2d').getImageData(0, 0, tex.width, tex.height), TW = tex.width, TH = tex.height;
+  const toLin = v => { v /= 255; return v <= .04045 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4); }, toSrgb = v => { v = Math.max(0, Math.min(1, v)); return 255 * (v <= .0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - .055); };
+  const rot = (ax, t) => { const [x, y, z] = ax, c = Math.cos(t), s = Math.sin(t), C = 1 - c; return [[c + x * x * C, x * y * C - z * s, x * z * C + y * s], [y * x * C + z * s, c + y * y * C, y * z * C - x * s], [z * x * C - y * s, z * y * C + x * s, c + z * z * C]]; };
+  const mul = (A, B) => A.map(r => B[0].map((_, j) => r[0] * B[0][j] + r[1] * B[1][j] + r[2] * B[2][j]));
+  function scene(opts) {
+    const W = opts.W, Hh = Math.round(W * .75), f = W * .9, s = opts.scale, Dz = f / s;
+    const Rm = mul(rot([Math.cos(opts.psi), Math.sin(opts.psi), 0], opts.tilt), rot([0, 0, 1], opts.phi));
+    const tx = (opts.u - W / 2) * Dz / f, ty = -(opts.v - Hh / 2) * Dz / f;
+    const proj = (X, Y) => { const p = [X - C1.w / 2, Y - C1.h / 2, 0], q = Rm.map(r => r[0] * p[0] + r[1] * p[1]); const z = q[2] + Dz; return [W / 2 + f * (q[0] + tx) / z, Hh / 2 - f * (q[1] + ty) / z]; };
+    const F = C1.fids, src = [F.br, F.bl, F.tl, F.tr], Ht = LR.homography(src, src.map(p => proj(p[0], p[1]))), Hi = LR.homography(src.map(p => proj(p[0], p[1])), src);
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = Hh; const g = cv.getContext('2d');
+    g.fillStyle = opts.bg; g.fillRect(0, 0, W, Hh);
+    // leaves and dark lesion-like discs as distractors
+    for (let k = 0; k < 3; k++) { g.fillStyle = ['#3f8a35', '#4f9a3d', '#2f6e2c'][k]; g.beginPath(); g.ellipse(R(0, W), R(0, Hh), R(.05, .2) * W, R(.03, .1) * W, R(0, 3), 0, 7); g.fill(); }
+    for (let k = 0; k < 12; k++) { g.fillStyle = rnd() < .5 ? '#3a2412' : '#111'; g.beginPath(); g.arc(R(0, W), R(0, Hh), R(2, 7) * s / 2, 0, 7); g.fill(); }
+    const im = g.getImageData(0, 0, W, Hh), d = im.data, poly = [[0, 0], [C1.w, 0], [C1.w, C1.h], [0, C1.h]].map(p => proj(p[0], p[1]));
+    const x0 = Math.max(0, Math.floor(Math.min(...poly.map(p => p[0])))), x1 = Math.min(W - 1, Math.ceil(Math.max(...poly.map(p => p[0])))), y0 = Math.max(0, Math.floor(Math.min(...poly.map(p => p[1])))), y1 = Math.min(Hh - 1, Math.ceil(Math.max(...poly.map(p => p[1]))));
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const [cx, cy] = LR.hApply(Hi, x + .5, y + .5); if (cx < 0 || cy < 0 || cx >= C1.w || cy >= C1.h) continue;
+      const tx2 = cx * 12 - .5, ty2 = (C1.h - cy) * 12 - .5, i0 = Math.max(0, Math.min(TW - 2, Math.floor(tx2))), j0 = Math.max(0, Math.min(TH - 2, Math.floor(ty2))), fx = Math.min(1, Math.max(0, tx2 - i0)), fy = Math.min(1, Math.max(0, ty2 - j0)), o = (y * W + x) * 4;
+      for (let c = 0; c < 3; c++) { const t = tg.data; d[o + c] = t[(j0 * TW + i0) * 4 + c] * (1 - fx) * (1 - fy) + t[(j0 * TW + i0 + 1) * 4 + c] * fx * (1 - fy) + t[((j0 + 1) * TW + i0) * 4 + c] * (1 - fx) * fy + t[((j0 + 1) * TW + i0 + 1) * 4 + c] * fx * fy; }
+    }
+    if (opts.occlude) { g.putImageData(im, 0, 0); const p = proj(...C1.fids[opts.occlude]); g.fillStyle = '#3f8a35'; g.beginPath(); g.ellipse(p[0], p[1], 6 * s, 4 * s, .4, 0, 7); g.fill(); im.data.set(g.getImageData(0, 0, W, Hh).data); }
+    // colour cast and exposure in linear light, then noise
+    const L = new Float32Array(256); for (let i = 0; i < 256; i++) L[i] = toLin(i);
+    for (let i = 0; i < d.length; i += 4) for (let c = 0; c < 3; c++) d[i + c] = toSrgb(L[d[i + c]] * opts.gain[c] * opts.exp) + (rnd() - .5) * 2 * opts.noise;
+    g.putImageData(im, 0, 0);
+    if (opts.blur) { const c2 = document.createElement('canvas'); c2.width = W; c2.height = Hh; const g2 = c2.getContext('2d'); g2.filter = `blur(${opts.blur}px)`; g2.drawImage(cv, 0, 0); return {cv: c2, Ht, poly}; }
+    return {cv, Ht, poly};
+  }
+  const res = [], thumbs = document.getElementById('thumbs');
+  for (let k = 0; k < N; k++) {
+    const W = Math.round(R(1600, 4000)), scale = R(Math.max(3.2, W / 520), W / 150);
+    const o = {W, scale, tilt: R(0, 15) * Math.PI / 180, psi: R(0, 6.283), phi: R(0, 6.283), u: R(.3, .7) * W, v: R(.3, .7) * W * .75, bg: rnd() < .5 ? '#2c5aa0' : '#d9d6cc', gain: [R(.7, 1.3), R(.7, 1.3), R(.7, 1.3)], exp: R(.7, 1.15), noise: R(0, 6), blur: rnd() < .5 ? R(.3, 1.2) : 0};
+    // the card must lie fully in frame (with a small margin); otherwise move it toward the centre
+    let sc = scene(o); for (let t = 0; t < 8 && sc.poly.some(p => p[0] < .02 * W || p[1] < .02 * W * .75 || p[0] > .98 * W || p[1] > .98 * W * .75); t++) { o.u = (o.u + W / 2) / 2; o.v = (o.v + W * .375) / 2; if (t > 3) o.scale *= .85; sc = scene(o); }
+    const trueScale = LR.hScale(sc.Ht, C1.w / 2, C1.h / 2), det = LR.detectCard(sc.cv);
+    const err = det.found ? det.pxPerMm / trueScale - 1 : NaN;
+    res.push({o, k, W, scale: trueScale, tilt: o.tilt * 180 / Math.PI, found: det.found, ok: det.ok, reason: det.reason, err, skew: det.skew, ms: det.ms});
+    if (!det.found && thumbs.children.length < 12) { const t = document.createElement('canvas'); t.width = 320; t.height = 240; t.getContext('2d').drawImage(sc.cv, 0, 0, 320, 240); t.title = `#${k} ${det.reason}`; thumbs.appendChild(t); }
+    if (k % 10 === 9) { out.textContent = `Running… ${k + 1}/${N}`; await new Promise(r => setTimeout(r)); }
+  }
+  // retake path: one fiducial covered must not be detected
+  const occ = []; for (const f of ['br', 'tl']) { const W = 2400, sc = scene({W, scale: 8, tilt: .1, psi: 1, phi: .5, u: W / 2, v: W * .375, bg: '#2c5aa0', gain: [1, 1, 1], exp: 1, noise: 2, blur: 0, occlude: f}); occ.push({f, found: LR.detectCard(sc.cv).found}); }
+  const found = res.filter(r => r.found), rate = found.length / N, errs = found.map(r => Math.abs(r.err)), maxErr = Math.max(...errs), within = errs.filter(e => e < .01).length / Math.max(1, found.length);
+  const ms = res.map(r => r.ms).sort((a, b) => a - b), med = ms[ms.length >> 1];
+  const pass1 = rate > .95, pass2 = within === 1, pass3 = occ.every(o => !o.found);
+  const sum = {N, detectionRate: rate, scaleWithin1pct: within, maxScaleErrPct: maxErr * 100, skewRejected: found.filter(r => !r.ok).length, medianMs: med, maxMs: ms[ms.length - 1], occluded: occ, pass: pass1 && pass2 && pass3};
+  out.innerHTML = `<b class="${sum.pass ? 'ok' : 'bad'}">${sum.pass ? 'PASS' : 'FAIL'}</b>\n` +
+    `detection ${found.length}/${N} (${(rate * 100).toFixed(1)}%, need > 95%) ${pass1 ? '✓' : '✗'}\n` +
+    `scale within 1%: ${(within * 100).toFixed(1)}% of detections, max error ${(maxErr * 100).toFixed(2)}% ${pass2 ? '✓' : '✗'}\n` +
+    `occluded fiducial → not detected: ${occ.map(o => o.f + ' ' + (o.found ? 'DETECTED' : 'retake')).join(', ')} ${pass3 ? '✓' : '✗'}\n` +
+    `skew > 10% (retake): ${sum.skewRejected}\n` +
+    `detection time median ${med.toFixed(0)} ms, max ${ms[ms.length - 1].toFixed(0)} ms (desktop)\n\n` +
+    res.filter(r => !r.found || Math.abs(r.err) >= .01).map(r => `#${r.k} W=${r.W} scale=${r.scale.toFixed(2)} tilt=${r.tilt.toFixed(1)}° → ${r.found ? 'err ' + (r.err * 100).toFixed(2) + '%' : 'not found (' + r.reason + ')'}`).join('\n');
+  window.__results = {sum, res}; window.__scene = scene; window.__LRr = LR;
+})();
+</script>
+</body></html>

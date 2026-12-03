@@ -278,9 +278,9 @@ function computeFeatures(d, w, h) {
 }
 
 /* ---------- leaf isolation on a plain background ---------- */
-function borderBg(feat, w, h) {
+function borderBg(feat, w, h, excl) {
   const bw = Math.max(3, Math.round(Math.min(w, h) * 0.03)), a = [[], [], []];
-  for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) if (x < bw || y < bw || x >= w - bw || y >= h - bw) { const o = (y * w + x) * F; a[0].push(feat[o + 8]); a[1].push(feat[o + 9]); a[2].push(feat[o + 10]); }
+  for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) if ((x < bw || y < bw || x >= w - bw || y >= h - bw) && !(excl && excl[y * w + x])) { const o = (y * w + x) * F; a[0].push(feat[o + 8]); a[1].push(feat[o + 9]); a[2].push(feat[o + 10]); }
   // dominant colour of the frame border: a plain sheet is uniform and wins even when canopy or a hand intrudes
   const bins = new Map(), key = j => Math.round(a[0][j] / 6) + ',' + Math.round(a[1][j] / 6) + ',' + Math.round(a[2][j] / 6);
   for (let j = 0; j < a[0].length; j++) { const k = key(j); bins.set(k, (bins.get(k) || 0) + 1); }
@@ -291,27 +291,29 @@ function borderBg(feat, w, h) {
 // leaf-detection feature vector: the 16 pixel features plus colour difference from the background reference
 function lfv(feat, i, bg, out) { const o = i * F; for (let k = 0; k < F; k++) out[k] = feat[o + k]; out[16] = feat[o + 8] - bg[0]; out[17] = feat[o + 9] - bg[1]; out[18] = feat[o + 10] - bg[2]; return out; }
 function predictLeafPx(lclf, v) { let p0 = 0, p1 = 0; for (const T of lclf.trees) { let nd = 0; while (T.f[nd] >= 0) nd = v[T.f[nd]] < T.t[nd] ? T.l[nd] : T.r[nd]; p0 += T.p[nd * 3]; p1 += T.p[nd * 3 + 1]; } return p1 > p0 ? 1 : 0; }
-async function segmentLearned(feat, w, h, lclf, bg, quiet) {
+async function segmentLearned(feat, w, h, lclf, bg, quiet, excl) {
   const n = w * h, m = new Uint8Array(n), v = new Float32Array(LF), CH = 40000;
   for (let s0 = 0; s0 < n; s0 += CH) { const e = Math.min(n, s0 + CH); for (let i = s0; i < e; i++) m[i] = predictLeafPx(lclf, lfv(feat, i, bg, v)); if (!quiet) busy('Finding the leaf (learned)…', .5 + .3 * e / n); await tick(); }
+  if (excl) for (let i = 0; i < n; i++) if (excl[i]) m[i] = 0;
   return finishMask(m, w, h);
 }
 // tapBg: optional {r2:[L,a,b], r6:[L,a,b]} from a tapped background pixel
-async function segmentAuto(feat, w, h, lclf, tapBg, quiet) {
-  const bg = tapBg ? tapBg.r2 : borderBg(feat, w, h);
-  const seg = lclf ? await segmentLearned(feat, w, h, lclf, bg, quiet) : segmentLeaf(feat, w, h, tapBg ? tapBg.r6 : undefined);
+// excl: optional Uint8Array of pixels that are never leaf (the reference card)
+async function segmentAuto(feat, w, h, lclf, tapBg, quiet, excl) {
+  const bg = tapBg ? tapBg.r2 : borderBg(feat, w, h, excl);
+  const seg = lclf ? await segmentLearned(feat, w, h, lclf, bg, quiet, excl) : segmentLeaf(feat, w, h, tapBg ? tapBg.r6 : undefined, excl);
   seg.bg = bg; seg.method = lclf ? 'learned' : 'colour'; return seg;
 }
-function segmentLeaf(feat, w, h, bg) {
+function segmentLeaf(feat, w, h, bg, excl) {
   const n = w * h, bw = Math.max(3, Math.round(Math.min(w, h) * 0.03)), bl = [], ba = [], bb = [];
-  for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) if (x < bw || y < bw || x >= w - bw || y >= h - bw) { const o = (y * w + x) * F; bl.push(feat[o + 3]); ba.push(feat[o + 4]); bb.push(feat[o + 5]); }
+  for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) if ((x < bw || y < bw || x >= w - bw || y >= h - bw) && !(excl && excl[y * w + x])) { const o = (y * w + x) * F; bl.push(feat[o + 3]); ba.push(feat[o + 4]); bb.push(feat[o + 5]); }
   const med = a => { a.sort((p, q) => p - q); return a[a.length >> 1]; }, mL = bg ? bg[0] : med(bl), mA = bg ? bg[1] : med(ba), mB = bg ? bg[2] : med(bb);
   const dist = new Float32Array(n), hist = new Float64Array(256);
-  for (let i = 0; i < n; i++) { const o = i * F, dL = 0.6 * (feat[o + 11] * 0.5 + feat[o + 3] * 0.5 - mL), dA = feat[o + 4] - mA, dB = feat[o + 5] - mB; const v = Math.min(99.9, Math.sqrt(dL * dL + dA * dA + dB * dB)); dist[i] = v; hist[(v * 2.56) | 0]++; }
+  let cnt = 0; for (let i = 0; i < n; i++) { const o = i * F, dL = 0.6 * (feat[o + 11] * 0.5 + feat[o + 3] * 0.5 - mL), dA = feat[o + 4] - mA, dB = feat[o + 5] - mB; const v = Math.min(99.9, Math.sqrt(dL * dL + dA * dA + dB * dB)); dist[i] = v; if (!(excl && excl[i])) { hist[(v * 2.56) | 0]++; cnt++; } }
   let sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
-  let sumB = 0, wB = 0, best = 0, thr = 0; for (let i = 0; i < 256; i++) { wB += hist[i]; if (!wB) continue; const wF = n - wB; if (!wF) break; sumB += i * hist[i]; const mBk = sumB / wB, mF = (sum - sumB) / wF, v = wB * wF * (mBk - mF) * (mBk - mF); if (v > best) { best = v; thr = i; } }
+  let sumB = 0, wB = 0, best = 0, thr = 0; for (let i = 0; i < 256; i++) { wB += hist[i]; if (!wB) continue; const wF = cnt - wB; if (!wF) break; sumB += i * hist[i]; const mBk = sumB / wB, mF = (sum - sumB) / wF, v = wB * wF * (mBk - mF) * (mBk - mF); if (v > best) { best = v; thr = i; } }
   const T = Math.max(9, (thr + 1) / 2.56);
-  const m = new Uint8Array(n); for (let i = 0; i < n; i++) m[i] = dist[i] > T ? 1 : 0;
+  const m = new Uint8Array(n); for (let i = 0; i < n; i++) m[i] = dist[i] > T && !(excl && excl[i]) ? 1 : 0;
   return finishMask(m, w, h);
 }
 function finishMask(m, w, h) {
@@ -331,6 +333,198 @@ function finishMask(m, w, h) {
   while (sp) { const i = stack[--sp], x = i % w; if (x) push(i - 1); if (x < w - 1) push(i + 1); if (i >= w) push(i - w); if (i < n - w) push(i + w); }
   let area = 0, edge = 0; for (let i = 0; i < n; i++) if (out[i]) { area++; const x = i % w, y = (i / w) | 0; if (x < 2 || y < 2 || x > w - 3 || y > h - 3) edge++; }
   return {mask: out, frac: area / n, edge};
+}
+
+/* ---------- reference card v1 (spec 001): geometry, detection, homography ---------- */
+// Card coordinates are mm with the origin at the card's bottom-left corner, x right, y up.
+const CARD_V1 = {
+  id: 'v1', w: 92, h: 58, fidSize: 7, hole: 2.94,
+  fids: {br: [85.5, 6.5], bl: [6.5, 6.5], tl: [6.5, 51.5], tr: [85.5, 51.5]}, // br is the hollow one
+  patches: [['W', 12, 1.0], ['G1', 26, 0.8], ['G2', 40, 0.467], ['G3', 54, 0.22], ['K', 68, 0.0]].map(([n, x0, v]) => ({n, x0, x1: x0 + 12, y0: 27, y1: 40, v})),
+  bar: {x0: 21, x1: 71, y0: 11, y1: 13.6, block: 5}
+};
+const CARD_MSG = {
+  nocard: 'Card not found: make sure all four black corner squares are visible and in focus.',
+  orient: 'Card not found: the corner square with the white centre could not be seen. Make sure the card is fully in frame and not covered.',
+  bar: 'Card not found: its scale bar could not be read. Make sure the card is flat, in focus and not covered.',
+  skew: 'Phone not held parallel to the sheet. Hold the phone flat, straight above the card and leaf.',
+  patches: 'The grey patches on the card could not be read: they are too dark, too bright or covered. Avoid glare and shadows on the card.',
+  far: 'Too far away for this classifier\'s scale. Move the phone closer so the leaf and card fill more of the frame.',
+  big: 'The leaf is too large for this classifier\'s scale.'
+};
+const lstar8 = (r, g, b) => 116 * fl(0.2126 * GLUT[r] + 0.7152 * GLUT[g] + 0.0722 * GLUT[b]) - 16;
+
+// linear algebra for a 4-point homography (direct linear transform)
+function solveLin(A, b) {
+  const n = b.length, M = A.map((r, i) => [...r, b[i]]);
+  for (let c = 0; c < n; c++) {
+    let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    if (Math.abs(M[p][c]) < 1e-12) return null; [M[c], M[p]] = [M[p], M[c]];
+    for (let r = 0; r < n; r++) if (r !== c) { const f = M[r][c] / M[c][c]; for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k]; }
+  }
+  return M.map((r, i) => r[n] / r[i]);
+}
+function homography(src, dst) {
+  const A = [], b = [];
+  for (let i = 0; i < 4; i++) { const [x, y] = src[i], [u, v] = dst[i]; A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); b.push(u); A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); b.push(v); }
+  const h = solveLin(A, b); return h ? [...h, 1] : null;
+}
+const hApply = (H, x, y) => { const w = H[6] * x + H[7] * y + H[8]; return [(H[0] * x + H[1] * y + H[2]) / w, (H[3] * x + H[4] * y + H[5]) / w]; };
+// local areal scale of H at a card point: image px per mm
+function hScale(H, x, y) {
+  const e = 0.5, a = hApply(H, x - e, y), b = hApply(H, x + e, y), c = hApply(H, x, y - e), d = hApply(H, x, y + e);
+  const jx0 = (b[0] - a[0]) / (2 * e), jx1 = (b[1] - a[1]) / (2 * e), jy0 = (d[0] - c[0]) / (2 * e), jy1 = (d[1] - c[1]) / (2 * e);
+  return Math.sqrt(Math.abs(jx0 * jy1 - jx1 * jy0));
+}
+
+// draw part of a decoded photo (ImageBitmap or img) into a small canvas; never the whole full-resolution photo
+function grabRegion(bmp, x0, y0, x1, y1, maxSide) {
+  const W = bmp.width, H = bmp.height; x0 = Math.max(0, Math.floor(x0)); y0 = Math.max(0, Math.floor(y0)); x1 = Math.min(W, Math.ceil(x1)); y1 = Math.min(H, Math.ceil(y1));
+  const sw = x1 - x0, sh = y1 - y0; if (sw < 2 || sh < 2) return null;
+  const sc = Math.min(1, maxSide / Math.max(sw, sh)), w = Math.max(1, Math.round(sw * sc)), h = Math.max(1, Math.round(sh * sc));
+  const c = mkCanvas(w, h), g = c.getContext('2d', {willReadFrequently: true}); g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+  g.drawImage(bmp, x0, y0, sw, sh, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h).data, L = new Float32Array(w * h); for (let i = 0; i < w * h; i++) L[i] = lstar8(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]);
+  return {d, L, w, h, x0, y0, sx: sw / w, sy: sh / h}; // region pixel (i,j) covers photo (x0 + i*sx, y0 + j*sy)
+}
+const regionToPhoto = (R, x, y) => [R.x0 + (x + .5) * R.sx, R.y0 + (y + .5) * R.sy];
+const photoToRegion = (R, x, y) => [(x - R.x0) / R.sx - .5, (y - R.y0) / R.sy - .5];
+function sampleL(R, x, y) {
+  const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0; if (x0 < 0 || y0 < 0 || x0 >= R.w - 1 || y0 >= R.h - 1) return NaN;
+  const i = y0 * R.w + x0; return R.L[i] * (1 - fx) * (1 - fy) + R.L[i + 1] * fx * (1 - fy) + R.L[i + R.w] * (1 - fx) * fy + R.L[i + R.w + 1] * fx * fy;
+}
+
+// dark, square-ish blobs with a light surround: fiducial candidates
+function cardCandidates(L, w, h, T) {
+  const n = w * h, lab = new Int32Array(n), st = new Int32Array(n), comps = []; let cur = 0;
+  const maxA = n * 0.01;
+  for (let s = 0; s < n; s++) {
+    if (lab[s] || L[s] >= T) continue; cur++; let sp = 0, a = 0, mnx = w, mxx = 0, mny = h, mxy = 0; st[sp++] = s; lab[s] = cur;
+    while (sp) { const i = st[--sp], x = i % w, y = (i / w) | 0; a++; if (x < mnx) mnx = x; if (x > mxx) mxx = x; if (y < mny) mny = y; if (y > mxy) mxy = y;
+      if (x && !lab[i - 1] && L[i - 1] < T) { lab[i - 1] = cur; st[sp++] = i - 1; } if (x < w - 1 && !lab[i + 1] && L[i + 1] < T) { lab[i + 1] = cur; st[sp++] = i + 1; }
+      if (y && !lab[i - w] && L[i - w] < T) { lab[i - w] = cur; st[sp++] = i - w; } if (y < h - 1 && !lab[i + w] && L[i + w] < T) { lab[i + w] = cur; st[sp++] = i + w; } }
+    const bw = mxx - mnx + 1, bh = mxy - mny + 1;
+    if (a < 16 || a > maxA || bw < 4 || bh < 4 || bw > 3 * bh || bh > 3 * bw) continue;
+    comps.push({id: cur, a, mnx, mxx, mny, mxy});
+  }
+  const out = [];
+  for (const c of comps) {
+    const bw = c.mxx - c.mnx + 3, bh = c.mxy - c.mny + 3, ox = c.mnx - 1, oy = c.mny - 1, inC = (x, y) => x >= 0 && y >= 0 && x < w && y < h && lab[y * w + x] === c.id;
+    // fill holes: flood the bounding box from its border over non-component pixels
+    const reach = new Uint8Array(bw * bh), q = [];
+    for (let x = 0; x < bw; x++) { q.push(x, 0, x, bh - 1); } for (let y = 0; y < bh; y++) { q.push(0, y, bw - 1, y); }
+    while (q.length) { const y = q.pop(), x = q.pop(); if (x < 0 || y < 0 || x >= bw || y >= bh) continue; const k = y * bw + x; if (reach[k] || inC(x + ox, y + oy)) continue; reach[k] = 1; q.push(x + 1, y, x - 1, y, x, y + 1, x, y - 1); }
+    let fa = 0, sx = 0, sy = 0, sumIn = 0; const px = [];
+    for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) if (!reach[y * bw + x]) { fa++; sx += x + ox; sy += y + oy; px.push(x, y); if (inC(x + ox, y + oy)) sumIn += L[(y + oy) * w + x + ox]; }
+    const hollow = (fa - c.a) / fa, cx = sx / fa, cy = sy / fa;
+    // best fill over rotations: a square fills its rotated box (~1), a disc only ~0.79
+    let best = 0, asp = 1;
+    for (let deg = 0; deg < 90; deg += 5) { const t = deg * Math.PI / 180, co = Math.cos(t), si = Math.sin(t); let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+      for (let k = 0; k < px.length; k += 2) { const u = px[k] * co + px[k + 1] * si, v = -px[k] * si + px[k + 1] * co; if (u < a0) a0 = u; if (u > a1) a1 = u; if (v < b0) b0 = v; if (v > b1) b1 = v; }
+      const f = fa / ((a1 - a0 + 1) * (b1 - b0 + 1)); if (f > best) { best = f; asp = (a1 - a0 + 1) / (b1 - b0 + 1); } }
+    if (best < 0.8 || asp < 0.75 || asp > 1.33) continue;
+    // surround must be clearly lighter (card paper), measured on a ring around the box
+    const side = Math.sqrt(fa), pad = Math.max(2, Math.round(side * 0.35)); let rs = 0, rn = 0;
+    for (let y = c.mny - pad; y <= c.mxy + pad; y++) for (let x = c.mnx - pad; x <= c.mxx + pad; x++) { if (x < 0 || y < 0 || x >= w || y >= h) continue; if (x >= c.mnx - 1 && x <= c.mxx + 1 && y >= c.mny - 1 && y <= c.mxy + 1) continue; rs += L[y * w + x]; rn++; }
+    const inner = sumIn / c.a, ring = rn ? rs / rn : 0; if (ring - inner < 25) continue;
+    out.push({x: cx + .5, y: cy + .5, a: fa, side, hollow});
+  }
+  return out;
+}
+// four candidates whose centres form the 79 x 45 mm layout
+function cardQuads(cs) {
+  const R = 79 / 45, out = [], n = Math.min(cs.length, 60), d = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+  cs = cs.slice().sort((a, b) => b.a - a.a).slice(0, n);
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) for (let k = j + 1; k < n; k++) for (let l = k + 1; l < n; l++) {
+    const q = [cs[i], cs[j], cs[k], cs[l]], amax = Math.max(q[0].a, q[1].a, q[2].a, q[3].a), amin = Math.min(q[0].a, q[1].a, q[2].a, q[3].a); if (amax > 1.8 * amin) continue;
+    const mx = (q[0].x + q[1].x + q[2].x + q[3].x) / 4, my = (q[0].y + q[1].y + q[2].y + q[3].y) / 4;
+    q.sort((a, b) => Math.atan2(a.y - my, a.x - mx) - Math.atan2(b.y - my, b.x - mx));
+    const s = [d(q[0], q[1]), d(q[1], q[2]), d(q[2], q[3]), d(q[3], q[0])], r02 = s[0] / s[2], r13 = s[1] / s[3];
+    if (r02 < .7 || r02 > 1.43 || r13 < .7 || r13 > 1.43) continue;
+    const A = (s[0] + s[2]) / 2, B = (s[1] + s[3]) / 2, ratio = Math.max(A, B) / Math.min(A, B); if (ratio < R / 1.35 || ratio > R * 1.35) continue;
+    const dg = d(q[0], q[2]) / d(q[1], q[3]); if (dg < .75 || dg > 1.33) continue;
+    const side = Math.sqrt((q[0].a + q[1].a + q[2].a + q[3].a) / 4), rel = Math.max(A, B) / side / (79 / 7); if (rel < .67 || rel > 1.5) continue;
+    out.push({q, score: Math.abs(Math.log(ratio / R)) + Math.abs(Math.log(r02)) + Math.abs(Math.log(r13)) + Math.abs(Math.log(dg)) + .5 * Math.abs(Math.log(rel))});
+  }
+  return out.sort((a, b) => a.score - b.score).slice(0, 6);
+}
+// re-measure one fiducial at full resolution: centroid of the filled dark square and how hollow it is
+function refineFid(bmp, x, y, halfPx) {
+  const R = grabRegion(bmp, x - halfPx, y - halfPx, x + halfPx, y + halfPx, 240); if (!R) return null;
+  const v = Array.from(R.L).sort((a, b) => a - b), lo = v[(v.length * .05) | 0], hi = v[(v.length * .95) | 0]; if (hi - lo < 20) return null;
+  const T = (lo + hi) / 2, w = R.w, h = R.h, n = w * h, dark = new Uint8Array(n); for (let i = 0; i < n; i++) dark[i] = R.L[i] < T ? 1 : 0;
+  // component of dark pixels nearest the window centre
+  const [cx0, cy0] = photoToRegion(R, x, y); let seed = -1, bd = Infinity;
+  for (let i = 0; i < n; i++) if (dark[i]) { const dd = (i % w - cx0) ** 2 + (((i / w) | 0) - cy0) ** 2; if (dd < bd) { bd = dd; seed = i; } }
+  if (seed < 0) return null;
+  const comp = new Uint8Array(n), st = [seed]; comp[seed] = 1;
+  while (st.length) { const i = st.pop(), xx = i % w; for (const j of [xx ? i - 1 : -1, xx < w - 1 ? i + 1 : -1, i - w, i + w]) if (j >= 0 && j < n && dark[j] && !comp[j]) { comp[j] = 1; st.push(j); } }
+  const out = new Uint8Array(n), q = []; for (let i = 0; i < w; i++) q.push(i, n - w + i); for (let j = 0; j < h; j++) q.push(j * w, j * w + w - 1);
+  while (q.length) { const i = q.pop(); if (out[i] || comp[i]) continue; out[i] = 1; const xx = i % w; if (xx) q.push(i - 1); if (xx < w - 1) q.push(i + 1); if (i >= w) q.push(i - w); if (i < n - w) q.push(i + w); }
+  let fa = 0, ca = 0, sx = 0, sy = 0; for (let i = 0; i < n; i++) if (!out[i]) { fa++; if (comp[i]) ca++; sx += i % w; sy += (i / w) | 0; }
+  if (!fa) return null; const [px, py] = regionToPhoto(R, sx / fa, sy / fa);
+  return {x: px, y: py, hollow: (fa - ca) / fa, side: Math.sqrt(fa) * R.sx};
+}
+// the scale bar: black/white edges along its centre line must fall on the 5 mm grid
+function checkBar(bmp, H) {
+  const b = CARD_V1.bar, pts = [[b.x0 - 2, b.y0 - .5], [b.x1 + 2, b.y0 - .5], [b.x1 + 2, b.y1 + .5], [b.x0 - 2, b.y1 + .5]].map(p => hApply(H, p[0], p[1]));
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), R = grabRegion(bmp, Math.min(...xs) - 2, Math.min(...ys) - 2, Math.max(...xs) + 2, Math.max(...ys) + 2, 1400); if (!R) return false;
+  const yc = (b.y0 + b.y1) / 2, prof = [], step = .05;
+  for (let x = b.x0 - 1.5; x <= b.x1 - .6; x += step) { const p = hApply(H, x, yc), r = photoToRegion(R, p[0], p[1]), v = sampleL(R, r[0], r[1]); if (isNaN(v)) return false; prof.push([x, v]); }
+  const v = prof.map(p => p[1]).sort((a, c) => a - c), lo = v[(v.length * .05) | 0], hi = v[(v.length * .95) | 0]; if (hi - lo < 20) return false;
+  const T = (lo + hi) / 2, edges = [];
+  for (let k = 1; k < prof.length; k++) { const a = prof[k - 1][1] < T, c = prof[k][1] < T; if (a !== c) { const t = (T - prof[k - 1][1]) / (prof[k][1] - prof[k - 1][1]); edges.push(prof[k - 1][0] + t * step); } }
+  const want = []; for (let x = b.x0; x < b.x1 - 1; x += b.block) want.push(x);
+  if (edges.length < want.length || edges.length > want.length + 1) return false;
+  return want.every(x => edges.some(e => Math.abs(e - x) <= .5));
+}
+// find the card in a decoded photo. Returns {found, ok, reason, H (card mm -> photo px), pxPerMm, skew, poly, ms}
+function detectCard(bmp) {
+  const t0 = performance.now(), W = bmp.width, Hh = bmp.height, s1 = Math.min(1, Math.sqrt(1.2e6 / (W * Hh)));
+  const D = grabRegion(bmp, 0, 0, W, Hh, Math.max(W, Hh) * s1); if (!D) return {found: false, ok: false, reason: 'nocard'};
+  let reason = 'nocard';
+  for (const T of [30, 40, 22]) {
+    const cs = cardCandidates(D.L, D.w, D.h, T); if (cs.length < 4) continue;
+    for (const {q} of cardQuads(cs)) {
+      const ref = q.map(c => { const [x, y] = regionToPhoto(D, c.x - .5, c.y - .5); return refineFid(bmp, x, y, c.side * D.sx * 1.1); });
+      if (ref.some(r => !r)) continue;
+      const hv = ref.map(r => r.hollow), hi = hv.indexOf(Math.max(...hv)), second = Math.max(...hv.filter((_, i) => i !== hi));
+      if (hv[hi] < .06 || second > hv[hi] * .5) { reason = 'orient'; continue; }
+      const P = k => ref[(hi + k + 4) % 4], dd = (p, r) => Math.hypot(p.x - r.x, p.y - r.y);
+      const fwd = dd(P(0), P(1)) > dd(P(0), P(-1)); // next point along the long edge is bottom-left
+      const order = fwd ? [P(0), P(1), P(2), P(3)] : [P(0), P(-1), P(-2), P(-3)]; // br, bl, tl, tr
+      const F = CARD_V1.fids, H = homography([F.br, F.bl, F.tl, F.tr], order.map(p => [p.x, p.y])); if (!H) continue;
+      if (!checkBar(bmp, H)) { reason = 'bar'; continue; }
+      const e = [dd(order[3], order[2]) / 79, dd(order[0], order[1]) / 79, dd(order[1], order[2]) / 45, dd(order[0], order[3]) / 45], mean = (e[0] + e[1] + e[2] + e[3]) / 4;
+      const skew = (Math.max(...e) - Math.min(...e)) / mean, pxPerMm = hScale(H, CARD_V1.w / 2, CARD_V1.h / 2);
+      const poly = [[0, 0], [CARD_V1.w, 0], [CARD_V1.w, CARD_V1.h], [0, CARD_V1.h]].map(p => hApply(H, p[0], p[1]));
+      return {found: true, ok: skew <= .1, reason: skew <= .1 ? '' : 'skew', H, pxPerMm, skew, poly, fids: order.map(p => [p.x, p.y]), ms: performance.now() - t0};
+    }
+  }
+  return {found: false, ok: false, reason, ms: performance.now() - t0};
+}
+// a flat rendering of card v1 at ppm px/mm (synthetic leaves and tests)
+function cardCanvas(ppm) {
+  const C1 = CARD_V1, c = mkCanvas(Math.round(C1.w * ppm), Math.round(C1.h * ppm)), g = c.getContext('2d'), X = x => x * ppm, Y = y => (C1.h - y) * ppm;
+  const rect = (x0, y0, x1, y1, col) => { g.fillStyle = col; g.fillRect(X(x0), Y(y1), (x1 - x0) * ppm, (y1 - y0) * ppm); };
+  rect(0, 0, C1.w, C1.h, '#fff');
+  for (const [k, [x, y]] of Object.entries(C1.fids)) { rect(x - 3.5, y - 3.5, x + 3.5, y + 3.5, '#000'); if (k === 'br') rect(x - C1.hole / 2, y - C1.hole / 2, x + C1.hole / 2, y + C1.hole / 2, '#fff'); }
+  for (const p of C1.patches) { const v = Math.round(255 * p.v); rect(p.x0, p.y0, p.x1, p.y1, `rgb(${v},${v},${v})`); }
+  g.strokeStyle = '#999'; g.lineWidth = Math.max(1, ppm * .1); g.strokeRect(X(12), Y(40), 12 * ppm, 13 * ppm);
+  const b = C1.bar; for (let k = 0; k < 10; k++) if (!(k % 2)) rect(b.x0 + k * b.block, b.y0, b.x0 + (k + 1) * b.block, b.y1, '#000');
+  g.strokeStyle = '#000'; g.lineWidth = Math.max(1, ppm * .12); g.strokeRect(X(b.x0), Y(b.y1), (b.x1 - b.x0) * ppm, (b.y1 - b.y0) * ppm);
+  for (let x = 0; x <= 50; x++) { const len = x % 10 ? (x % 5 ? .8 : 1.3) : 2; g.beginPath(); g.moveTo(X(b.x0 + x), Y(b.y1)); g.lineTo(X(b.x0 + x), Y(b.y1 + len)); g.stroke(); }
+  g.fillStyle = '#000'; g.font = `600 ${2.6 * ppm}px sans-serif`; g.textAlign = 'center'; g.fillText('LEAF RATER · REFERENCE CARD v1', X(46), Y(50));
+  g.font = `${1.6 * ppm}px sans-serif`; for (const p of C1.patches) g.fillText(p.n, X((p.x0 + p.x1) / 2), Y(24.5));
+  return c;
+}
+// zero mask pixels inside a polygon (work-image coordinates), grown by pad px: keeps the card out of leaf detection
+function polyMask(w, h, poly, pad) {
+  const m = new Uint8Array(w * h), cx = poly.reduce((a, p) => a + p[0], 0) / poly.length, cy = poly.reduce((a, p) => a + p[1], 0) / poly.length;
+  const P = poly.map(p => { const dx = p[0] - cx, dy = p[1] - cy, l = Math.hypot(dx, dy) || 1; return [p[0] + dx / l * pad, p[1] + dy / l * pad]; });
+  const xs = P.map(p => p[0]), ys = P.map(p => p[1]), x0 = Math.max(0, Math.floor(Math.min(...xs))), x1 = Math.min(w - 1, Math.ceil(Math.max(...xs))), y0 = Math.max(0, Math.floor(Math.min(...ys))), y1 = Math.min(h - 1, Math.ceil(Math.max(...ys)));
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { let ins = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const [xi, yi] = P[i], [xj, yj] = P[j]; if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) ins = !ins; } if (ins) m[y * w + x] = 1; }
+  return m;
 }
 
 /* ---------- random forest (extra-trees style splits, class-balanced bootstrap) ---------- */
@@ -409,10 +603,11 @@ function capSamples(S, cap) {
 const classCounts = S => { const c = [0, 0, 0]; for (const v of S.y) c[v]++; return c; };
 
 /* ---------- synthetic sample leaf (for trying the workflow without a specimen) ---------- */
-function syntheticLeaf(diseased) {
-  const w = 900, h = 1200, c = mkCanvas(w, h), g = c.getContext('2d');
+function syntheticLeaf(diseased, card) {
+  const w = 900, h = card ? 1720 : 1200, c = mkCanvas(w, h), g = c.getContext('2d');
   const bg = g.createLinearGradient(0, 0, w, h); bg.addColorStop(0, '#2f63ad'); bg.addColorStop(1, '#27528f'); g.fillStyle = bg; g.fillRect(0, 0, w, h);
-  g.save(); g.translate(w / 2, h / 2); g.rotate((Math.random() - .5) * .3);
+  if (card) { const cc = cardCanvas(7); g.save(); g.translate(w / 2, 1440); g.rotate((Math.random() - .5) * .12); g.shadowColor = 'rgba(0,0,0,.25)'; g.shadowBlur = 10; g.drawImage(cc, -cc.width / 2, -cc.height / 2); g.restore(); }
+  g.save(); g.translate(w / 2, card ? 600 : h / 2); g.rotate((Math.random() - .5) * .3);
   g.beginPath(); g.moveTo(0, -470); g.bezierCurveTo(330, -330, 340, 250, 0, 480); g.bezierCurveTo(-340, 250, -330, -330, 0, -470); g.closePath();
   g.shadowColor = 'rgba(0,0,0,.35)'; g.shadowBlur = 24; g.shadowOffsetX = 10; g.shadowOffsetY = 12;
   const lg = g.createRadialGradient(-60, -80, 40, 0, 0, 520); lg.addColorStop(0, '#4f9a3d'); lg.addColorStop(1, '#2f6e2c'); g.fillStyle = lg; g.fill(); g.shadowColor = 'transparent'; g.clip();
@@ -685,17 +880,21 @@ async function viewSession() {
 }
 
 /* ---------- analysis (no UI) ---------- */
-async function analyze(blob, clf, quiet, lclf) {
+// src: Blob or an already-decoded bitmap. card: result of detectCard on the same photo (card mode), or null
+async function analyze(src, clf, quiet, lclf, card) {
   const say = quiet ? () => {} : busy;
-  const bmp = await decode(blob), rot = bmp.width > bmp.height * 1.6, sc = Math.min(1, MAXSIDE / Math.max(bmp.width, bmp.height), Math.sqrt(MAXPX / (bmp.width * bmp.height))), sw = Math.max(1, Math.round(bmp.width * sc)), sh = Math.max(1, Math.round(bmp.height * sc)), w = rot ? sh : sw, h = rot ? sw : sh;
+  const bmp = src instanceof Blob ? await decode(src) : src, rot = bmp.width > bmp.height * 1.6, sc = Math.min(1, MAXSIDE / Math.max(bmp.width, bmp.height), Math.sqrt(MAXPX / (bmp.width * bmp.height))), sw = Math.max(1, Math.round(bmp.width * sc)), sh = Math.max(1, Math.round(bmp.height * sc)), w = rot ? sh : sw, h = rot ? sw : sh;
   const base = mkCanvas(w, h), g = base.getContext('2d', {willReadFrequently: true}); if (rot) { g.translate(w, 0); g.rotate(Math.PI / 2); } g.drawImage(bmp, 0, 0, sw, sh); g.setTransform(1, 0, 0, 1, 0, 0); if (bmp.close) bmp.close();
+  const toWork = (x, y) => rot ? [w - y * sc, x * sc] : [x * sc, y * sc];
+  let cardInfo = null, excl = null;
+  if (card && card.found) { const poly = card.poly.map(p => toWork(p[0], p[1])); excl = polyMask(w, h, poly, 2 * card.pxPerMm * sc); cardInfo = {poly, pxPerMmPhoto: card.pxPerMm, pxPerMmWork: card.pxPerMm * sc, skew: card.skew}; }
   say('Measuring colour and texture…', .25); await tick();
   const feat = computeFeatures(g.getImageData(0, 0, w, h).data, w, h);
   say('Finding the leaf…', .5); await tick();
-  const seg = await segmentAuto(feat, w, h, lclf || null, null, quiet), labels = new Uint8Array(w * h);
+  const seg = await segmentAuto(feat, w, h, lclf || null, null, quiet, excl), labels = new Uint8Array(w * h);
   await classify(clf, feat, seg.mask, labels, w, h, 'Classifying tissue…', quiet);
   const warn = []; if (seg.frac < .04) warn.push('Very little leaf was found. Check the background contrast, or outline the leaf with the Leaf brush.'); if (seg.frac > .9) warn.push('Almost the whole frame was read as leaf. Use a plain background that contrasts with the leaf.'); if (seg.edge > 40) warn.push('The leaf touches the frame edge, so part of it may be missing from the rating.');
-  return {w, h, base, feat, leaf: seg.mask, labels, warn, bg: seg.bg, segMethod: seg.method};
+  return {w, h, base, feat, leaf: seg.mask, labels, warn, bg: seg.bg, segMethod: seg.method, card: cardInfo, excl, panorama: rot};
 }
 function countOf(labels) { const c = [0, 0, 0, 0]; for (let i = 0; i < labels.length; i++) c[labels[i]]++; return c; }
 function pcts(c) { const leaf = c[1] + c[2] + c[3] || 1; return {chl: 100 * c[2] / leaf, nec: 100 * c[3] / leaf, dis: 100 * (c[2] + c[3]) / leaf, leaf: c[1] + c[2] + c[3]}; }
@@ -703,7 +902,7 @@ function overlayCanvas(A) { const c = mkCanvas(A.w, A.h), g = c.getContext('2d')
 async function maskPng(A) { const c = mkCanvas(A.w, A.h), g = c.getContext('2d'), im = g.createImageData(A.w, A.h), d = im.data; for (let i = 0; i < A.labels.length; i++) { const l = A.labels[i], o = i * 4; if (l) { const q = CLS[l].rgb; d[o] = q[0]; d[o + 1] = q[1]; d[o + 2] = q[2]; } d[o + 3] = 255; } g.putImageData(im, 0, 0); return await (await toBlob(c, 'image/png')).arrayBuffer(); }
 function thumbOf(A) { const s = 160 / Math.max(A.w, A.h), c = mkCanvas(Math.round(A.w * s), Math.round(A.h * s)), g = c.getContext('2d'); g.drawImage(A.base, 0, 0, c.width, c.height); g.drawImage(overlayCanvas(A), 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', .7); }
 async function buildRecord(A, opts) {
-  const counts = countOf(A.labels), rec = opts.rec || {id: uid(), sid: opts.sid, kind: opts.kind, code: opts.code, no: opts.no, imageId: opts.code + '-' + pad3(opts.no), time: new Date().toISOString(), clfVersion: opts.clfVersion, clfId: opts.clfId, w: A.w, h: A.h, autoCounts: A.auto || counts, img: null, orig: null, flags: A.warn || [], segMethod: A.segMethod || 'colour'};
+  const counts = countOf(A.labels), rec = opts.rec || {id: uid(), sid: opts.sid, kind: opts.kind, code: opts.code, no: opts.no, imageId: opts.code + '-' + pad3(opts.no), time: new Date().toISOString(), clfVersion: opts.clfVersion, clfId: opts.clfId, w: A.w, h: A.h, autoCounts: A.auto || counts, img: null, orig: null, flags: A.warn || [], segMethod: A.segMethod || 'colour', card: A.card || null, panorama: !!A.panorama};
   rec.counts = counts; rec.pct = pcts(counts); rec.corrected = !!A.corrected; rec.mask = await maskPng(A); rec.thumb = thumbOf(A); rec.notes = opts.notes ?? rec.notes ?? ''; if (opts.leafId !== undefined) rec.leafId = opts.leafId; else if (rec.leafId === undefined) rec.leafId = '';
   if (!opts.rec && opts.keep) rec.img = await (await toBlob(A.base, 'image/jpeg', .88)).arrayBuffer();
   if (opts.keepOrig && !rec.orig && A.orig) rec.orig = {buf: await A.orig.arrayBuffer(), name: A.origName || 'image.jpg', type: A.orig.type || 'image/jpeg'}; if (opts.keepOrig === false) rec.orig = null;
@@ -717,7 +916,9 @@ async function openImage(source, kind) {
     if (kind === 'rate') { const c = cleanCode($('#code') ? $('#code').value : S.lastCode); if (!c) { toast('Enter a treatment code first.'); return; } const id = cleanId($('#leafid') ? $('#leafid').value : S.nextLeafId); if (!id) { toast('Enter a leaf ID first.'); return; } S.lastCode = c; S.nextLeafId = id; await saveS(); }
     busy('Reading image…', .05); await tick();
     let blob = source; if (source instanceof HTMLCanvasElement) blob = await toBlob(source, 'image/jpeg', .92);
-    const A = await analyze(blob, kind === 'trainref' ? null : (mode === 'train' ? C.clf : S.clf), false, mode === 'train' ? C.leafClf : S.leafClf);
+    const cardMode = isCard(mode === 'train' ? C : S); let bmp = blob, card = null;
+    if (cardMode) { busy('Finding the reference card…', .1); await tick(); bmp = await decode(blob); card = detectCard(bmp); if (!card.found || !card.ok) { if (bmp.close) bmp.close(); idle(); viewRetake(card, kind); return; } }
+    const A = await analyze(bmp, kind === 'trainref' ? null : (mode === 'train' ? C.clf : S.clf), false, mode === 'train' ? C.leafClf : S.leafClf, card);
     E = Object.assign(A, {leafId: kind === 'rate' ? S.nextLeafId : '', mode, kind, ltrain: mode === 'train' ? new Uint8Array(A.w * A.h) : null, corrLeaf: [[], []], train: kind === 'calib' ? new Uint8Array(A.w * A.h) : null, tool: kind === 'trainref' ? 'leaf' : 'c2', size: 10, zoom: 1, undo: [], orig: blob, origName: source.name || 'image.jpg', corrected: false, rec: null, auto: countOf(A.labels), notes: '', keepOrig: false, corrPix: [[], [], []]});
     idle(); viewEditor();
   } catch (err) { idle(); toast(err && err.message ? err.message : 'The image could not be processed.'); }
@@ -730,36 +931,50 @@ async function reopenLeaf(id) {
   const mb = await decode(new Blob([L.mask], {type: 'image/png'})), mc = mkCanvas(w, h), mg = mc.getContext('2d'); mg.drawImage(mb, 0, 0); const md = mg.getImageData(0, 0, w, h).data;
   const labels = new Uint8Array(w * h), leaf = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) { const r = md[i * 4], gg = md[i * 4 + 1]; const c = (r < 60 && gg < 60) ? 0 : (r < 100 ? 1 : (gg > 120 ? 2 : 3)); labels[i] = c; leaf[i] = c ? 1 : 0; }
-  E = {leafId: L.leafId || '', mode: 'rate', kind: L.kind === 'reference' ? 'ref' : 'rate', w, h, base, feat, leaf, labels, train: null, tool: 'c2', size: 10, zoom: 1, undo: [], warn: (L.flags || []).concat(L.img ? [] : ['The photo was not kept for this leaf, so only the mask is shown.']), orig: null, corrected: L.corrected, auto: L.autoCounts, notes: L.notes || '', keepOrig: !!L.orig, rec: L, noImg: !L.img, corrPix: [[], [], []], corrLeaf: [[], []], ltrain: null, bg: feat ? borderBg(feat, w, h) : null, segMethod: L.segMethod};
+  E = {leafId: L.leafId || '', mode: 'rate', kind: L.kind === 'reference' ? 'ref' : 'rate', w, h, base, feat, leaf, labels, train: null, tool: 'c2', size: 10, zoom: 1, undo: [], warn: (L.flags || []).concat(L.img ? [] : ['The photo was not kept for this leaf, so only the mask is shown.']), orig: null, corrected: L.corrected, auto: L.autoCounts, notes: L.notes || '', keepOrig: !!L.orig, rec: L, noImg: !L.img, corrPix: [[], [], []], corrLeaf: [[], []], ltrain: null, segMethod: L.segMethod, card: L.card || null};
+  E.excl = E.card && E.card.poly ? polyMask(w, h, E.card.poly, 2 * (E.card.pxPerMmWork || 0)) : null; E.bg = feat ? borderBg(feat, w, h, E.excl) : null;
   idle(); viewEditor();
+}
+
+/* ---------- retake (card mode): nothing is saved ---------- */
+function viewRetake(det, kind) {
+  const train = kind === 'trainref' || kind === 'calib';
+  setActions(''); setTop('Retake the photo', '', () => train ? viewClf() : viewSession());
+  $('#view').innerHTML = `<section class="panel">
+    <div class="note">${esc(CARD_MSG[det && det.reason] || CARD_MSG.nocard)}</div>
+    <p>Nothing was saved. ${train ? 'This classifier' : 'This session'} uses the reference card, so every photo must show it: flat on the sheet next to the leaf, all four black corner squares in view, the phone held parallel to the sheet.</p>
+    ${det && det.found && det.reason === 'skew' ? `<p class="muted" style="font-size:13px">Measured skew ${fmt(det.skew * 100)}%; the limit is 10%.</p>` : ''}
+    <div class="row"><button class="btn primary" data-act="cam" data-kind="${kind}">Retake</button><button class="btn" data-act="lib" data-kind="${kind}">Choose another photo</button></div></section>`;
 }
 
 /* ---------- batch import ---------- */
 async function runBatch(files) {
   const code = cleanCode($('#code').value); if (!code) { toast('Enter a treatment code first.'); return; }
   S.lastCode = code; const list = [...files].sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true})); let done = 0, flagged = 0, failed = 0;
-  let id = cleanId($('#leafid') ? $('#leafid').value : ''); const used = new Set(S.leafIds || []), made = [];
-  for (const f of list) {
-    busy(`Rating ${done + 1} of ${list.length}: ${f.name}`, done / list.length); await tick();
-    try { const A = await analyze(f, S.clf, true, S.leafClf); A.orig = f; A.origName = f.name; const no = (S.counters[code] || 0) + 1; const rec = await buildRecord(A, {sid: S.id, kind: 'rate', code, no, clfVersion: S.clfRef.version, clfId: S.clfRef.clfId, keep: S.keep, notes: 'batch: ' + f.name, leafId: id}); made.push(rec.id); S.counters[code] = no; if (id) { used.add(id); id = suggestNext(id, used); } if (A.warn.length) flagged++; done++; await saveS(); }
+  let id = cleanId($('#leafid') ? $('#leafid').value : ''); const used = new Set(S.leafIds || []), made = [], skipped = [], cardMode = isCard(S);
+  for (const [fi, f] of list.entries()) {
+    busy(`Rating ${fi + 1} of ${list.length}: ${f.name}`, fi / list.length); await tick();
+    try { let src = f, card = null; if (cardMode) { src = await decode(f); card = detectCard(src); if (!card.found || !card.ok) { if (src.close) src.close(); skipped.push({name: f.name, reason: card.reason || 'nocard'}); continue; } }
+      const A = await analyze(src, S.clf, true, S.leafClf, card); A.orig = f; A.origName = f.name; const no = (S.counters[code] || 0) + 1; const rec = await buildRecord(A, {sid: S.id, kind: 'rate', code, no, clfVersion: S.clfRef.version, clfId: S.clfRef.clfId, keep: S.keep, notes: 'batch: ' + f.name, leafId: id}); made.push(rec.id); S.counters[code] = no; if (id) { used.add(id); id = suggestNext(id, used); } if (A.warn.length) flagged++; done++; await saveS(); }
     catch (e) { failed++; console.error(e); }
   }
   if (id) S.nextLeafId = id; await syncIds(S);
-  idle(); toast(`${done} leaves rated under ${code}${flagged ? ', ' + flagged + ' flagged to check' : ''}${failed ? ', ' + failed + ' could not be read' : ''}. Check the leaf IDs, then save.`);
-  if (made.length) viewIds(made, true); else viewSession();
+  idle(); toast(`${done} leaves rated under ${code}${flagged ? ', ' + flagged + ' flagged to check' : ''}${skipped.length ? ', ' + skipped.length + ' skipped: no card found' : ''}${failed ? ', ' + failed + ' could not be read' : ''}.${made.length ? ' Check the leaf IDs, then save.' : ''}`);
+  if (made.length || skipped.length) viewIds(made, true, skipped); else viewSession();
 }
 
 /* ---------- leaf ID review (after a batch, or any time from the session) ---------- */
 let idUrls = [];
 function dropIdUrls() { for (const u of idUrls) URL.revokeObjectURL(u); idUrls = []; }
-async function viewIds(only, fromBatch) {
+async function viewIds(only, fromBatch, skipped) {
   E = null; await loadKnown();
   const all = (await DB.leavesOf(S.id)).filter(l => l.kind === 'rate').sort((a, b) => a.time.localeCompare(b.time));
   const shown = only ? all.filter(l => only.includes(l.id)) : all, others = all.filter(l => !shown.includes(l));
   dropIdUrls();
   setTop('Leaf IDs', shown.length + (shown.length === 1 ? ' leaf' : ' leaves'), () => { dropIdUrls(); viewSession(); });
   const src = l => { if (l.img) { const u = URL.createObjectURL(new Blob([l.img], {type: 'image/jpeg'})); idUrls.push(u); return u; } return l.thumb; };
-  $('#view').innerHTML = idList() + `<section class="panel"><p>${fromBatch ? 'The batch was given leaf IDs in file-name order, starting from the ID you entered. ' : ''}Check that each photo has the ID of its leaf: the ID written on its dish, tag or label. Use the same ID for the same leaf at every date. Photos are in rating order.</p>
+  const skipHtml = skipped && skipped.length ? `<section class="panel"><div class="note">${skipped.length} photo${skipped.length > 1 ? 's' : ''} skipped: no card found. ${skipped.length > 1 ? 'They were' : 'It was'} not rated and used no leaf ID. Retake ${skipped.length > 1 ? 'them' : 'it'} with the whole card in view.</div><p class="ids">${skipped.map(k => esc(k.name) + (k.reason === 'skew' ? ' (phone not parallel)' : '')).join(' · ')}</p></section>` : '';
+  $('#view').innerHTML = idList() + skipHtml + `<section class="panel"><p>${fromBatch ? 'The batch was given leaf IDs in file-name order, starting from the ID you entered. ' : ''}Check that each photo has the ID of its leaf: the ID written on its dish, tag or label. Use the same ID for the same leaf at every date. Photos are in rating order.</p>
     <div class="row"><button class="btn" data-act="idfill">Number down from the first ID</button></div><p class="muted" id="iddup" style="font-size:13px"></p></section>
     <div class="idgrid">${shown.map(l => `<div class="idcard"><img alt="" src="${src(l)}"><div class="in"><span>${esc(l.imageId)} · ${fmt(l.pct.dis)}%${l.notes ? ' · ' + esc(l.notes.replace(/^batch: /, '')) : ''}</span><input type="text" class="leafid" data-id="${l.id}" value="${esc(l.leafId || '')}" placeholder="Leaf ID" autocapitalize="characters" autocomplete="off" list="knownids" aria-label="Leaf ID for ${esc(l.imageId)}"></div></div>`).join('')}</div>`;
   setActions(`<button class="btn" data-act="idcancel">${fromBatch ? 'Keep as is' : 'Cancel'}</button><button class="btn primary" data-act="idsave">Save leaf IDs</button>`);
@@ -792,14 +1007,14 @@ function viewEditor() {
   $('#view').innerHTML = `
     ${E.warn.map(w => `<div class="note">${esc(w)}</div>`).join('')}
     ${k !== 'trainref' ? `<div class="stats" id="stats"></div>` : ''}
-    <div class="stageout"><div class="stage" id="stage"><div class="wrap" id="wrap"><canvas id="cvBase"></canvas><canvas id="cvOv" class="ov"></canvas></div></div>
+    <div class="stageout"><div class="stage" id="stage"><div class="wrap" id="wrap"><canvas id="cvBase"></canvas><canvas id="cvOv" class="ov"></canvas><canvas id="cvCard" class="ov" style="pointer-events:none" ${E.card ? '' : 'hidden'}></canvas></div></div>
       <div class="float"><label class="fslider" aria-label="Tint"><input type="range" id="opac" min="0" max="100" value="70">tint</label><button type="button" id="peek" aria-label="Hold to hide tint" title="Hold to see the bare photo">👁</button><button type="button" data-act="undo" aria-label="Undo">↶</button></div></div>
     <p class="muted" style="font-size:13.5px">${hint}</p>
     <div class="tools" role="toolbar" aria-label="Brushes">${tools.map(t => `<button class="tool" data-tool="${t[0]}" aria-pressed="${E.tool === t[0]}">${t[2] ? `<i class="sw" style="background:${t[2]};margin:0"></i>` : ''}${t[1]}</button>`).join('')}</div>
     <div class="ctrl"><label>Brush size <input type="range" id="size" min="2" max="40" value="${E.size}"></label></div>
     ${!train ? `<div class="panel">${k === 'rate' ? `<label class="field">Leaf ID<input class="code" type="text" id="leafidE" value="${esc(E.leafId)}" placeholder="e.g. A1" autocapitalize="characters" autocomplete="off" list="knownids"></label>${idList()}` : ''}<label class="check"><input type="checkbox" id="keepOrig" ${E.keepOrig ? 'checked' : ''} ${E.orig || E.keepOrig ? '' : 'disabled'}><span><b>Keep the full-resolution original</b> for publication or presentation. It is added to the session ZIP.</span></label><label class="field">Note (optional)<input type="text" id="notes" value="${esc(E.notes)}" placeholder="e.g. lower canopy, leaf curled"></label>${E.rec ? `<button class="btn quiet danger" data-act="delleaf" style="align-self:flex-start">Delete this rating</button>` : ''}</div>` : ''}`;
   const cb = $('#cvBase'), co = $('#cvOv'); cb.width = co.width = E.w; cb.height = co.height = E.h; cb.getContext('2d').drawImage(E.base, 0, 0);
-  E.og = co.getContext('2d'); E.ov = E.og.createImageData(E.w, E.h); paintOverlay(0, 0, E.w, E.h); co.style.opacity = E.noImg ? 1 : .7; setTool(E.tool); updateStats();
+  E.og = co.getContext('2d'); E.ov = E.og.createImageData(E.w, E.h); paintOverlay(0, 0, E.w, E.h); drawCardOutline(); co.style.opacity = E.noImg ? 1 : .7; setTool(E.tool); updateStats();
   $('#size').addEventListener('input', e => E.size = +e.target.value);
   $('#opac').addEventListener('input', e => co.style.opacity = E.noImg ? 1 : e.target.value / 100);
   const setZoom = z => { const st = $('#stage'), fx = (st.scrollLeft + st.clientWidth / 2) / st.scrollWidth, fy = (st.scrollTop + st.clientHeight / 2) / st.scrollHeight; E.zoom = Math.min(6, Math.max(1, z)); $('#wrap').style.width = (E.zoom * 100) + '%'; st.scrollLeft = fx * st.scrollWidth - st.clientWidth / 2; st.scrollTop = fy * st.scrollHeight - st.clientHeight / 2; };
@@ -845,7 +1060,7 @@ async function tapTool(pt) {
   }
   if (!E.feat) { toast('The photo was not kept for this leaf, so the background cannot be re-sampled.'); return; }
   pushUndo(); busy('Re-isolating the leaf…', .3); await tick();
-  const o = i * F, seg = await segmentAuto(E.feat, E.w, E.h, currentLeafClf(), {r2: [E.feat[o + 8], E.feat[o + 9], E.feat[o + 10]], r6: [E.feat[o + 11], E.feat[o + 12], E.feat[o + 13]]});
+  const o = i * F, seg = await segmentAuto(E.feat, E.w, E.h, currentLeafClf(), {r2: [E.feat[o + 8], E.feat[o + 9], E.feat[o + 10]], r6: [E.feat[o + 11], E.feat[o + 12], E.feat[o + 13]]}, false, E.excl);
   E.leaf = seg.mask; E.bg = seg.bg; E.segMethod = seg.method; applyLeafStrokes(); await classify(E.kind === 'trainref' ? null : currentClf(), E.feat, E.leaf, E.labels, E.w, E.h, 'Classifying tissue…');
   if (E.train) for (let k = 0; k < E.train.length; k++) if (!E.leaf[k]) E.train[k] = 0;
   if (E.mode === 'rate') E.corrected = true; idle(); paintOverlay(0, 0, E.w, E.h); updateStats();
@@ -882,6 +1097,13 @@ function paintOverlay(x0, y0, x1, y1) {
     else { d[o] = 0; d[o + 1] = 0; d[o + 2] = 0; d[o + 3] = E.noImg ? 255 : 185; } }
   E.og.putImageData(E.ov, 0, 0, x0, y0, x1 - x0, y1 - y0);
 }
+function drawCardOutline() {
+  const cv = $('#cvCard'); if (!cv || !E.card || !E.card.poly) return; cv.width = E.w; cv.height = E.h; const g = cv.getContext('2d'), p = E.card.poly, lw = Math.max(1.5, E.w / 500);
+  g.strokeStyle = '#7CFFB2'; g.lineWidth = lw; g.beginPath(); p.forEach((q, i) => i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1])); g.closePath(); g.stroke();
+  const top = p.reduce((a, q) => q[1] < a[1] ? q : a), fs = Math.max(12, E.w / 45); g.font = `600 ${fs}px sans-serif`; const t = 'card ✓', tw = g.measureText(t).width;
+  const x = Math.min(E.w - tw - 8, Math.max(4, top[0] - tw / 2)), y = Math.max(fs + 4, top[1] - lw * 3);
+  g.fillStyle = 'rgba(11,15,13,.75)'; g.fillRect(x - 4, y - fs, tw + 8, fs + 6); g.fillStyle = '#7CFFB2'; g.fillText(t, x, y);
+}
 function updateStats() {
   const el = $('#stats'); if (!el) return; const p = pcts(countOf(E.labels));
   el.innerHTML = `<div class="stat"><span class="v">${fmt(p.chl)}%</span><span class="k"><i class="sw" style="background:${CLS[2].css}"></i>Chlorotic</span></div><div class="stat"><span class="v">${fmt(p.nec)}%</span><span class="k"><i class="sw" style="background:${CLS[3].css}"></i>Necrotic</span></div><div class="stat total"><span class="v">${fmt(p.dis)}%</span><span class="k">Leaf area diseased${E.corrected ? ' · corrected' : ''}</span></div>`;
@@ -911,7 +1133,7 @@ async function doTrainLeaf(extra) {
   return true;
 }
 async function resegmentWithLeafModel() {
-  const seg = await segmentAuto(E.feat, E.w, E.h, C.leafClf, null); E.leaf = seg.mask; E.segMethod = seg.method; applyLeafStrokes();
+  const seg = await segmentAuto(E.feat, E.w, E.h, C.leafClf, null, false, E.excl); E.leaf = seg.mask; E.segMethod = seg.method; applyLeafStrokes();
   if (E.train) for (let k = 0; k < E.train.length; k++) if (!E.leaf[k]) E.train[k] = 0;
   await classify(E.kind === 'trainref' ? null : C.clf, E.feat, E.leaf, E.labels, E.w, E.h, 'Classifying tissue…');
 }
@@ -1060,9 +1282,9 @@ document.addEventListener('click', async e => {
     else if (act === 'newclf') viewNewClf();
     else if (act === 'createclf') await createClf();
     else if (act === 'openclf') { C = await DB.get('clfs', b.dataset.id); if (C) viewClf(); }
-    else if (act === 'cam' || act === 'lib') { pendingKind = b.dataset.kind; if (pendingKind === 'rate' && !cleanCode($('#code').value)) { toast('Enter a treatment code first.'); $('#code').focus(); return; } if (pendingKind === 'rate' && !cleanId($('#leafid').value)) { toast('Enter a leaf ID first.'); $('#leafid').focus(); return; } const inp = $(act === 'cam' ? '#camInput' : '#libInput'); inp.value = ''; inp.click(); if (pendingKind === 'rate') { S.nextLeafId = cleanId($('#leafid').value); saveS().catch(() => {}); } }
+    else if (act === 'cam' || act === 'lib') { pendingKind = b.dataset.kind; const ce = $('#code'), le = $('#leafid'); if (pendingKind === 'rate' && ce && !cleanCode(ce.value)) { toast('Enter a treatment code first.'); ce.focus(); return; } if (pendingKind === 'rate' && le && !cleanId(le.value)) { toast('Enter a leaf ID first.'); le.focus(); return; } const inp = $(act === 'cam' ? '#camInput' : '#libInput'); inp.value = ''; inp.click(); if (pendingKind === 'rate' && le) { S.nextLeafId = cleanId(le.value); saveS().catch(() => {}); } }
     else if (act === 'batch') { if (!cleanCode($('#code').value)) { toast('Enter a treatment code first.'); $('#code').focus(); return; } const inp = $('#batchInput'); inp.value = ''; inp.click(); }
-    else if (act === 'synth') await openImage(syntheticLeaf(b.dataset.kind !== 'trainref'), b.dataset.kind);
+    else if (act === 'synth') await openImage(syntheticLeaf(b.dataset.kind !== 'trainref', isCard(b.dataset.kind === 'trainref' || b.dataset.kind === 'calib' ? C : S)), b.dataset.kind);
     else if (act === 'undo') undo();
     else if (act === 'discard') { if (E.mode === 'train') viewClf(); else viewSession(); }
     else if (act === 'confirmref') await actConfirmRef();
@@ -1094,6 +1316,8 @@ for (const id of ['#camInput', '#libInput']) $(id).addEventListener('change', e 
 $('#zipInput').addEventListener('change', e => { const f = e.target.files && e.target.files[0]; if (f) importZip(f); });
 $('#batchInput').addEventListener('change', e => { if (e.target.files && e.target.files.length && S) runBatch(e.target.files); });
 
+// test hook: pure functions for tests/*.html, only when the page is opened with #selftest
+if (location.hash === '#selftest') window.__LR = {CARD_V1, cardCanvas, detectCard, cardCandidates, cardQuads, grabRegion, refineFid, checkBar, homography, hApply, hScale, decode, mkCanvas, GLUT, lstar8};
 DB.open().then(async ok => { try { if (ok && navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {} }).then(migrate).then(() => viewHome('rate'));
 })();
 </script>

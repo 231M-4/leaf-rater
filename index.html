@@ -45,7 +45,7 @@ p{margin:0;max-width:65ch}
 .btn:focus-visible,input:focus-visible,select:focus-visible,.tool:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 label.field{display:flex;flex-direction:column;gap:5px;font-weight:500;font-size:13.5px}
 .row>label.field{flex:1 1 200px}
-input[type=text],select,textarea{font:400 16px var(--body);color:var(--ink);background:var(--ground);border:1px solid var(--line);border-radius:5px;padding:10px 11px;width:100%}
+input[type=text],input[type=number],select,textarea{font:400 16px var(--body);color:var(--ink);background:var(--ground);border:1px solid var(--line);border-radius:5px;padding:10px 11px;width:100%}
 input.code{font-family:var(--mono);font-weight:500;letter-spacing:.02em}
 .check{display:flex;gap:9px;align-items:flex-start;font-size:14px}
 .check input{width:20px;height:20px;margin:1px 0 0;accent-color:var(--accent);flex:none}
@@ -111,6 +111,9 @@ td.num,th.num{text-align:right;font-family:var(--mono);font-variant-numeric:tabu
 .idcard input{font-family:var(--mono);font-weight:600;padding:8px 9px}
 input.dup{border-color:var(--danger);box-shadow:inset 0 0 0 1px var(--danger)}
 .dupmsg{color:var(--danger)}
+.choice{display:flex;flex-direction:column;gap:8px;border:0;margin:0;padding:0}
+.choice legend{font-weight:600;padding:0;margin-bottom:2px}
+.modeline{font:500 12.5px var(--mono);color:var(--ink2)}
 .ids{font:500 12.5px var(--mono);overflow-wrap:anywhere}
 @media (max-width:420px){.stat .v{font-size:19px}.stat.total .v{font-size:22px}}
 </style>
@@ -134,7 +137,7 @@ input.dup{border-color:var(--danger);box-shadow:inset 0 0 0 1px var(--danger)}
 <script>
 (() => {
 'use strict';
-const APP_VERSION = '0.7.1';
+const APP_VERSION = '0.8.0-dev';
 const ENGINE = 'rf-pixel-16f';
 const MAXSIDE = 1400, MAXPX = 600000, F = 16, LF = 19;
 const CLS = [null, {name:'Healthy',rgb:[0,166,81],ov:[40,140,255],css:'var(--healthy)'}, {name:'Chlorotic',rgb:[255,212,0],ov:[200,60,255],css:'var(--chlor)'}, {name:'Necrotic',rgb:[215,38,61],ov:[255,40,70],css:'var(--necr)'}];
@@ -451,6 +454,28 @@ async function syncIds(s) { const L = (await DB.leavesOf(s.id)).filter(l => l.ki
 const idList = () => `<datalist id="knownids">${ALLIDS.map(x => `<option value="${esc(x)}">`).join('')}</datalist>`;
 function currentClf() { return E && E.mode === 'train' ? C.clf : (S ? S.clf : null); }
 function currentLeafClf() { return E && E.mode === 'train' ? (C.leafClf || null) : (S ? S.leafClf || null : null); }
+/* ---------- input modes (spec 001): standard = no card; card = colour-corrected, fixed px/mm ---------- */
+const PXMM_DEFAULT = 5;
+const LESION_DEFAULT = {type: 'necrotic', haloMm: 1, haloPx: 3, minLesionMm2: 0.25, minLesionPx: 4};
+function modeDefaults(o) {
+  if (!o) return o;
+  if (o.inputMode !== 'card') o.inputMode = 'standard';
+  if (o.inputMode === 'card') { if (!(o.pxPerMm > 0)) o.pxPerMm = PXMM_DEFAULT; } else delete o.pxPerMm;
+  o.lesionDef = Object.assign({}, LESION_DEFAULT, o.lesionDef || {});
+  return o;
+}
+const isCard = o => !!o && o.inputMode === 'card';
+const modeOk = s => !!s && !!s.clfRef && (s.inputMode || 'standard') === (s.clfRef.inputMode || 'standard');
+const modeLabel = o => isCard(o) ? `reference card · ${o.pxPerMm} px/mm (${fmt(1 / o.pxPerMm, 2)} mm per pixel)` : 'standard (no card)';
+function lesionDefStr(d, card) {
+  d = Object.assign({}, LESION_DEFAULT, d || {});
+  return d.type === 'necrotic+halo' ? `necrotic+halo;halo=${card ? d.haloMm.toFixed(1) + 'mm' : d.haloPx + 'px'};min=${card ? d.minLesionMm2 + 'mm2' : d.minLesionPx + 'px'}` : `necrotic;min=${card ? d.minLesionMm2 + 'mm2' : d.minLesionPx + 'px'}`;
+}
+function lesionDefText(d, card) {
+  d = Object.assign({}, LESION_DEFAULT, d || {});
+  const min = card ? d.minLesionMm2 + ' mm²' : d.minLesionPx + ' px';
+  return d.type === 'necrotic+halo' ? `necrotic core plus chlorotic halo within ${card ? d.haloMm + ' mm' : d.haloPx + ' px'}, at least ${min}` : `necrotic core only, at least ${min}`;
+}
 function leafDefaults(c) { if (!c.leafSamples) c.leafSamples = emptySamples(); if (!c.leafPending) c.leafPending = emptySamples(); if (c.leafClf === undefined) c.leafClf = null; return c; }
 
 /* one-time migration of v0.2 sessions (classifier lived inside the session) */
@@ -462,6 +487,9 @@ async function migrate() {
     const ns = {id: s.id, name: s.name, crop: s.crop, rater: s.rater, created: s.created, keep: s.keep, lastCode: s.lastCode, counters: s.counters, app: APP_VERSION, clfRef: c.locked ? {id: c.id, name: c.name, version: c.version, clfId: clfId(c, c.version)} : null, clf: c.locked ? c.clf : null};
     await DB.put('sessions', ns);
   }
+  // v0.8: every classifier and session gets an input mode; records from 0.7.x become 'standard'
+  for (const c of await DB.all('clfs')) if (!c.inputMode || !c.lesionDef) { modeDefaults(c); await DB.put('clfs', c); }
+  for (const s of await DB.all('sessions')) if (!s.inputMode || !s.lesionDef || (s.clfRef && !s.clfRef.inputMode)) { modeDefaults(s); if (s.clfRef) s.clfRef.inputMode = s.clfRef.inputMode || 'standard'; await DB.put('sessions', s); }
 }
 
 /* ---------- home: two tabs ---------- */
@@ -481,7 +509,7 @@ async function viewHome(t) {
       ${lockedClfs.length ? `<button class="btn primary big" data-act="new">Start a ratings session</button>` : `<div class="note">No locked classifier yet. Open <b>Train</b> to teach one from a healthy reference leaf and a few diseased leaves, then lock it.</div>`}
     </section>
     <section class="panel"><h2>Sessions on this device</h2>
-      ${sessions.length ? sessions.map(s => `<button class="sess" data-act="open" data-id="${s.id}"><span class="t"><b>${esc(s.name)}</b><span class="muted">${esc(s.crop)} · ${nBy[s.id] || 0} leaves rated${s.clfRef ? ' · ' + esc(s.clfRef.name) + ' v' + s.clfRef.version : ''}</span></span></button>`).join('')
+      ${sessions.length ? sessions.map(s => `<button class="sess" data-act="open" data-id="${s.id}"><span class="t"><b>${esc(s.name)}</b><span class="muted">${esc(s.crop)}${isCard(s) ? ' · card' : ''} · ${nBy[s.id] || 0} leaves rated${s.clfRef ? ' · ' + esc(s.clfRef.name) + ' v' + s.clfRef.version : ''}</span></span></button>`).join('')
         : `<p class="muted">None yet.</p>`}</section>`;
   } else {
     html += `<section class="stack">
@@ -490,7 +518,7 @@ async function viewHome(t) {
       <button class="btn primary big" data-act="newclf">New classifier</button>
     </section>
     <section class="panel"><h2>Classifiers on this device</h2>
-      ${clfs.length ? clfs.map(c => { const cc = classCounts(c.samples); return `<button class="sess" data-act="openclf" data-id="${c.id}"><span class="t"><b>${esc(c.name)}</b><span class="muted">${esc(c.crop)} · samples ${cc[0]} / ${cc[1]} / ${cc[2]}${c.pending.y.length ? ' · ' + c.pending.y.length + ' corrections waiting' : ''}</span></span><span class="chip ${c.locked ? 'on' : ''}">${c.locked ? 'v' + c.version + ' locked' : (c.version ? 'v' + (c.version + 1) + ' in training' : 'in training')}</span></button>`; }).join('')
+      ${clfs.length ? clfs.map(c => { const cc = classCounts(c.samples); return `<button class="sess" data-act="openclf" data-id="${c.id}"><span class="t"><b>${esc(c.name)}</b><span class="muted">${esc(c.crop)}${isCard(c) ? ' · card' : ''} · samples ${cc[0]} / ${cc[1]} / ${cc[2]}${c.pending.y.length ? ' · ' + c.pending.y.length + ' corrections waiting' : ''}</span></span><span class="chip ${c.locked ? 'on' : ''}">${c.locked ? 'v' + c.version + ' locked' : (c.version ? 'v' + (c.version + 1) + ' in training' : 'in training')}</span></button>`; }).join('')
         : `<p class="muted">None yet.</p>`}</section>`;
   }
   html += `<section class="row"><button class="btn" data-act="import">Import a ZIP from another device</button></section>`;
@@ -513,19 +541,30 @@ async function storageInfo() {
 /* ---------- training mode ---------- */
 async function viewNewClf() {
   setActions(''); setTop('New classifier', '', () => viewHome('train'));
-  const prev = (await DB.all('clfs')).filter(c => c.samples.y.length);
+  const prev = (await DB.all('clfs')).filter(c => c.samples.y.length).map(modeDefaults);
   $('#view').innerHTML = `<section class="panel">
     <div class="row"><label class="field">Name<input type="text" id="nc-name" placeholder="e.g. Soybean frogeye 2026"></label><label class="field">Crop<select id="nc-crop">${CROPS.map(c => `<option>${c}</option>`).join('')}</select></label></div>
     <div class="row"><label class="field" id="nc-otherwrap" hidden>Crop name<input type="text" id="nc-other" placeholder="e.g. Sugar beet"></label></div>
-    ${prev.length ? `<label class="field">Start from the samples of (optional)<select id="nc-reuse"><option value="">Nothing, start from scratch</option>${prev.map(c => `<option value="${c.id}">${esc(c.name)} · ${esc(c.crop)}</option>`).join('')}</select></label>` : ''}
+    <fieldset class="choice"><legend>Will you use the reference card?</legend>
+      <label class="check"><input type="radio" name="nc-mode" value="standard" checked><span><b>No.</b> Photos as now, without colour correction or a physical scale.</span></label>
+      <label class="check"><input type="radio" name="nc-mode" value="card"><span><b>Yes.</b> Every training and rating photo must show the printed card. Photos are colour-corrected from its greys and analysed at a fixed scale, which gives areas and lesion sizes in mm².</span></label>
+      <span class="muted" style="font-size:13px">This cannot be changed later. Sessions can only use a classifier of the same kind.</span></fieldset>
+    <label class="field" id="nc-pxwrap" hidden>Analysis scale, pixels per mm<input type="number" id="nc-pxmm" min="2" max="20" step="0.5" value="${PXMM_DEFAULT}" inputmode="decimal"><span class="muted" style="font-size:13px">${PXMM_DEFAULT} px/mm is 0.2 mm per pixel. Higher resolves smaller lesions but is slower and needs closer photos.</span></label>
+    <label class="field" id="nc-reusewrap" hidden>Start from the samples of (optional)<select id="nc-reuse"></select></label>
     <button class="btn primary" data-act="createclf">Create classifier</button></section>`;
+  const mode = () => (document.querySelector('input[name=nc-mode]:checked') || {}).value || 'standard';
+  const sync = () => { const m = mode(), same = prev.filter(c => c.inputMode === m); $('#nc-pxwrap').hidden = m !== 'card'; $('#nc-reusewrap').hidden = !same.length;
+    $('#nc-reuse').innerHTML = `<option value="">Nothing, start from scratch</option>${same.map(c => `<option value="${c.id}">${esc(c.name)} · ${esc(c.crop)}</option>`).join('')}`; };
   $('#nc-crop').addEventListener('change', e => $('#nc-otherwrap').hidden = e.target.value !== 'Other');
+  document.querySelectorAll('input[name=nc-mode]').forEach(r => r.addEventListener('change', sync)); sync();
 }
 async function createClf() {
   let crop = $('#nc-crop').value; if (crop === 'Other') crop = $('#nc-other').value.trim() || 'Other';
-  C = {id: uid(), name: $('#nc-name').value.trim() || crop + ' classifier', crop, created: new Date().toISOString(), version: 0, locked: false, clf: null, samples: emptySamples(), pending: emptySamples(), refLeaves: 0, calibLeaves: 0, app: APP_VERSION};
-  const reuse = $('#nc-reuse') && $('#nc-reuse').value;
-  if (reuse) { const p = await DB.get('clfs', reuse); if (p) { C.samples = concat(p.samples, p.pending); C.reusedFrom = p.name; C.refLeaves = p.refLeaves; } }
+  const inputMode = (document.querySelector('input[name=nc-mode]:checked') || {}).value === 'card' ? 'card' : 'standard';
+  let pxPerMm; if (inputMode === 'card') { pxPerMm = +$('#nc-pxmm').value; if (!(pxPerMm >= 2 && pxPerMm <= 20)) { toast('Choose a scale between 2 and 20 pixels per mm.'); $('#nc-pxmm').focus(); return; } }
+  C = modeDefaults({id: uid(), name: $('#nc-name').value.trim() || crop + ' classifier', crop, created: new Date().toISOString(), version: 0, locked: false, clf: null, samples: emptySamples(), pending: emptySamples(), refLeaves: 0, calibLeaves: 0, app: APP_VERSION, inputMode, pxPerMm});
+  const reuse = !$('#nc-reusewrap').hidden && $('#nc-reuse').value;
+  if (reuse) { const p = modeDefaults(await DB.get('clfs', reuse)); if (p && p.inputMode !== C.inputMode) { toast('Samples can only be reused from a classifier of the same kind.'); return; } if (p) { C.samples = concat(p.samples, p.pending); C.reusedFrom = p.name; C.refLeaves = p.refLeaves; } }
   await saveC(); viewClf();
 }
 function captureButtons(kind, label, synthLabel) {
@@ -535,16 +574,27 @@ function captureButtons(kind, label, synthLabel) {
 async function viewClf() {
   E = null; S = null; setActions('');
   setTop(C.name, C.locked ? 'v' + C.version + ' locked' : 'training', () => viewHome('train'));
-  leafDefaults(C); const cc = classCounts(C.samples), pc = C.pending.y.length, next = C.version + 1, lc = classCounts(C.leafSamples), lpc = C.leafPending.y.length;
+  leafDefaults(C); modeDefaults(C); const cc = classCounts(C.samples), pc = C.pending.y.length, next = C.version + 1, lc = classCounts(C.leafSamples), lpc = C.leafPending.y.length;
   const leafLine = `<span class="muted" style="font-family:var(--mono);font-size:12.5px">leaf detection · ${C.leafClf ? 'learned' : 'colour contrast'} · leaf ${lc[1]} · background ${lc[0]}${lpc ? ' · ' + lpc + ' from corrections' : ''}</span>`;
   let html;
   if (C.locked) {
     html = `<section class="panel"><p class="eyebrow">${esc(C.crop)} · ${esc(clfId(C, C.version))}</p>
+      <p class="modeline">input: ${modeLabel(C)}<br>lesions: ${lesionDefText(C.lesionDef, isCard(C))}</p>
       <p>Version ${C.version} is locked and available to ratings sessions. Trained on ${cc[0]} healthy, ${cc[1]} chlorotic and ${cc[2]} necrotic samples from ${C.refLeaves} reference and ${C.calibLeaves} diseased leaves. Leaf detection: ${C.leafClf ? `learned from ${lc[1]} leaf and ${lc[0]} background samples` : 'colour contrast against the background'}.</p>
       ${pc ? `<p>${pc} correction samples from rating sessions are waiting. Unlock to train version ${next} with them; sessions already made with v${C.version} keep it.</p>` : ''}
       <div class="row"><button class="btn" data-act="unlock">Unlock and train v${next}</button><button class="btn" data-act="clfzip">Export classifier ZIP</button></div></section>`;
   } else {
+    const ld = C.lesionDef, cardM = isCard(C);
     html = `<section class="panel"><p class="eyebrow">${esc(C.crop)} · training version ${next}</p>
+      <p class="modeline">input: ${modeLabel(C)}</p>
+      ${cardM ? '<p class="muted" style="font-size:13px">Every photo must show the reference card, flat on the sheet next to the leaf, with all four black corner squares visible.</p>' : ''}
+      <details><summary style="cursor:pointer;font-weight:600">Lesion definition: ${esc(lesionDefText(ld, cardM))}</summary>
+        <div class="stack" style="margin-top:10px">
+          <label class="field">A lesion is<select id="ld-type"><option value="necrotic" ${ld.type === 'necrotic' ? 'selected' : ''}>the necrotic core only</option><option value="necrotic+halo" ${ld.type === 'necrotic+halo' ? 'selected' : ''}>the necrotic core plus its chlorotic halo</option></select></label>
+          <div class="row"><label class="field" id="ld-halowrap" ${ld.type === 'necrotic+halo' ? '' : 'hidden'}>Halo width (${cardM ? 'mm' : 'pixels'})<input type="number" id="ld-halo" min="0" step="${cardM ? 0.1 : 1}" value="${cardM ? ld.haloMm : ld.haloPx}" inputmode="decimal"></label>
+          <label class="field">Smallest lesion (${cardM ? 'mm²' : 'pixels'})<input type="number" id="ld-min" min="0" step="${cardM ? 0.05 : 1}" value="${cardM ? ld.minLesionMm2 : ld.minLesionPx}" inputmode="decimal"></label></div>
+          <span class="muted" style="font-size:13px">Lesions are counted as connected patches of this tissue. Lesions that touch are counted as one. The definition is frozen when you lock the classifier.</span>
+        </div></details>
       <div class="steps">
         <div class="step ${cc[0] ? 'done' : ''}"><span class="n"></span><div class="body"><b>Healthy reference leaves</b><span class="muted">Flat on a plain, contrasting background (matte blue works best), filling most of the frame, no hard shadows. One is enough; add more to cover cultivars or lighting.</span><span class="muted" style="font-family:var(--mono);font-size:12.5px">${C.refLeaves} leaves · ${cc[0]} healthy samples</span>${leafLine}${(lc[0] && lc[1]) || lpc ? `<div class="row"><button class="btn" data-act="trainleafnow">${C.leafClf ? 'Retrain' : 'Train'} leaf detection</button>${C.leafClf ? '<button class="btn quiet" data-act="leafreset">Use colour contrast instead</button>' : ''}</div>` : ''}${captureButtons('trainref', cc[0] ? 'Add another reference' : 'Photograph reference', 'healthy')}</div></div>
         <div class="step ${C.clf ? 'done' : ''}"><span class="n"></span><div class="body"><b>Teach the symptoms</b><span class="muted">Open a diseased leaf, paint short strokes on chlorotic and necrotic tissue, and train. Repeat with more leaves until the tint matches your judgement.</span>
@@ -557,48 +607,66 @@ async function viewClf() {
   }
   html += `<section class="row" style="margin-top:8px"><button class="btn quiet danger" data-act="delclf">Delete classifier</button></section>`;
   $('#view').innerHTML = html;
+  if (!C.locked) { const cardM = isCard(C), save = () => { const d = C.lesionDef, t = $('#ld-type').value, hv = +$('#ld-halo').value, mv = +$('#ld-min').value; d.type = t === 'necrotic+halo' ? t : 'necrotic';
+      if (hv >= 0) { if (cardM) d.haloMm = hv; else d.haloPx = Math.round(hv); } if (mv >= 0) { if (cardM) d.minLesionMm2 = mv; else d.minLesionPx = Math.round(mv); }
+      $('#ld-halowrap').hidden = d.type !== 'necrotic+halo'; document.querySelector('details summary').textContent = 'Lesion definition: ' + lesionDefText(d, cardM); saveC(); };
+    for (const id of ['#ld-type', '#ld-halo', '#ld-min']) $(id).addEventListener('change', save); }
 }
 
 /* ---------- rating sessions ---------- */
 async function viewNew() {
   setActions(''); setTop('New session', '', () => viewHome('rate'));
-  const clfs = (await DB.all('clfs')).filter(c => c.locked).sort((a, b) => b.created.localeCompare(a.created));
-  const today = new Date().toISOString().slice(0, 10);
+  const clfs = (await DB.all('clfs')).filter(c => c.locked).map(modeDefaults).sort((a, b) => b.created.localeCompare(a.created));
+  const today = new Date().toISOString().slice(0, 10), anyCard = clfs.some(isCard);
   $('#view').innerHTML = `<section class="panel">
-    <label class="field">Classifier<select id="ns-clf">${clfs.map(c => `<option value="${c.id}">${esc(c.name)} · ${esc(c.crop)} · v${c.version}</option>`).join('')}</select></label>
+    <fieldset class="choice"><legend>Will you use the reference card?</legend>
+      <label class="check"><input type="radio" name="ns-mode" value="standard" ${anyCard && !clfs.some(c => !isCard(c)) ? '' : 'checked'}><span><b>No.</b> Rate as before.</span></label>
+      <label class="check"><input type="radio" name="ns-mode" value="card" ${anyCard && !clfs.some(c => !isCard(c)) ? 'checked' : ''}><span><b>Yes.</b> Every photo shows the card; ratings are colour-corrected and measured in mm². A photo without a readable card is not rated: you are asked to retake it.</span></label></fieldset>
+    <label class="field">Classifier<select id="ns-clf"></select></label>
+    <div class="note" id="ns-none" hidden></div>
     <div class="row"><label class="field">Session name<input type="text" id="ns-name" value="Ratings ${today}"></label><label class="field">Rater (optional)<input type="text" id="ns-rater" placeholder="Initials"></label></div>
     <label class="check"><input type="checkbox" id="ns-keep" checked><span><b>Keep a working copy of each image</b> (about 0.6 megapixels, 150–250 KB). Needed to re-open a rating with its photo and to export image and mask pairs for model training. Masks and numbers are always kept.</span></label>
-    <button class="btn primary" data-act="create">Create session</button></section>`;
+    <button class="btn primary" data-act="create" id="ns-go">Create session</button></section>`;
+  const sync = () => { const m = (document.querySelector('input[name=ns-mode]:checked') || {}).value || 'standard', same = clfs.filter(c => c.inputMode === m);
+    $('#ns-clf').innerHTML = same.map(c => `<option value="${c.id}">${esc(c.name)} · ${esc(c.crop)} · v${c.version}</option>`).join('');
+    $('#ns-clf').closest('label').hidden = !same.length; $('#ns-go').disabled = !same.length; const nn = $('#ns-none'); nn.hidden = !!same.length;
+    nn.innerHTML = m === 'card' ? 'No locked classifier for the reference card yet. In the <b>Train</b> tab, create a classifier, answer “Yes” to the card question, train it on photos with the card and lock it.' : 'No locked classifier without the card. Lock one in the <b>Train</b> tab, or answer “Yes” above.'; };
+  document.querySelectorAll('input[name=ns-mode]').forEach(r => r.addEventListener('change', sync)); sync();
 }
 async function createSession() {
-  const c = await DB.get('clfs', $('#ns-clf').value); if (!c || !c.locked) { toast('Choose a locked classifier.'); return; }
-  S = {id: uid(), name: $('#ns-name').value.trim() || 'Ratings', crop: c.crop, rater: $('#ns-rater').value.trim(), created: new Date().toISOString(), keep: $('#ns-keep').checked, lastCode: '', counters: {}, app: APP_VERSION, clfRef: {id: c.id, name: c.name, version: c.version, clfId: clfId(c, c.version), leafModel: !!c.leafClf}, clf: c.clf, leafClf: c.leafClf || null, samples: undefined};
+  const m = (document.querySelector('input[name=ns-mode]:checked') || {}).value === 'card' ? 'card' : 'standard';
+  const c = modeDefaults(await DB.get('clfs', $('#ns-clf').value)); if (!c || !c.locked) { toast('Choose a locked classifier.'); return; }
+  if (c.inputMode !== m) { toast(m === 'card' ? 'This classifier was not trained with the reference card.' : 'This classifier needs the reference card.'); return; }
+  S = {id: uid(), name: $('#ns-name').value.trim() || 'Ratings', crop: c.crop, rater: $('#ns-rater').value.trim(), created: new Date().toISOString(), keep: $('#ns-keep').checked, lastCode: '', counters: {}, app: APP_VERSION, inputMode: c.inputMode, pxPerMm: c.pxPerMm, lesionDef: {...c.lesionDef}, clfRef: {id: c.id, name: c.name, version: c.version, clfId: clfId(c, c.version), leafModel: !!c.leafClf, inputMode: c.inputMode, pxPerMm: c.pxPerMm}, clf: c.clf, leafClf: c.leafClf || null, samples: undefined};
   delete S.samples; await saveS(); viewSession();
 }
 async function viewSession() {
   E = null; C = null; setActions('');
   const all = (await DB.leavesOf(S.id)).sort((a, b) => a.time.localeCompare(b.time)), leaves = all.filter(l => l.kind === 'rate'), refs = all.filter(l => l.kind === 'reference');
   setTop(S.name, S.clfRef ? 'clf v' + S.clfRef.version : 'no classifier', () => viewHome('rate'));
+  modeDefaults(S); const ok = modeOk(S);
   const code = S.lastCode || '', next = (S.counters[code] || 0) + 1;
   await loadKnown(); const todo = stillToRate(), lid = S.nextLeafId || '';
   let html = idList();
   if (!S.clfRef) html += `<div class="note">This session has no locked classifier attached. Create a new session from a locked classifier to rate.</div>`;
+  else if (!ok) html += `<div class="note">This session is set up ${isCard(S) ? 'for the reference card' : 'without the reference card'}, but its classifier was trained ${isCard(S.clfRef) ? 'with' : 'without'} it. Ratings are blocked because the two kinds can't be mixed. Its existing ratings can still be viewed and exported.</div>`;
   const refWarn = refs.some(r => r.pct.dis > 2);
   html += `<section class="panel"><p class="eyebrow">${esc(S.crop)} · ${S.clfRef ? esc(S.clfRef.name) + ' · ' + esc(S.clfRef.clfId) : ''}</p>
+    <p class="modeline">input: ${modeLabel(S)}<br>lesions: ${esc(lesionDefText(S.lesionDef, isCard(S)))}</p>
     <div class="steps">
       <div class="step ${refs.length ? 'done' : ''}"><span class="n"></span><div class="body"><b>Control leaf</b><span class="muted">A fully healthy leaf photographed under today's conditions. It is rated like any other leaf and logged under code REF; it should read close to 0 %.</span>
         ${refs.length ? `<span class="muted" style="font-family:var(--mono);font-size:12.5px">${refs.map(r => r.imageId + ' ' + fmt(r.pct.dis) + '%').join(' · ')}</span>` : ''}
         ${refWarn ? `<div class="note">A control leaf reads above 2 % diseased. Today's light or leaves may not match what the classifier learned; consider training a new version before rating.</div>` : ''}
-        <div class="row"><button class="btn ${refs.length ? '' : 'primary'}" data-act="cam" data-kind="ref" ${S.clfRef ? '' : 'disabled'}>${refs.length ? 'Add another control' : 'Photograph control leaf'}</button>${refs.length ? '' : '<span class="muted">or skip and rate directly</span>'}</div></div></div>
+        <div class="row"><button class="btn ${refs.length ? '' : 'primary'}" data-act="cam" data-kind="ref" ${S.clfRef && ok ? '' : 'disabled'}>${refs.length ? 'Add another control' : 'Photograph control leaf'}</button>${refs.length ? '' : '<span class="muted">or skip and rate directly</span>'}</div></div></div>
       <div class="step"><span class="n"></span><div class="body"><b>Rate leaves</b>
         <div class="row"><label class="field">Treatment or condition code<input class="code" type="text" id="code" value="${esc(code)}" placeholder="e.g. T3-R2" autocapitalize="characters" autocomplete="off"></label>
         <label class="field">Leaf ID<input class="code" type="text" id="leafid" value="${esc(lid)}" placeholder="e.g. A1 (label on the dish)" autocapitalize="characters" autocomplete="off" list="knownids"></label></div>
         <p class="muted" id="nextid"></p>
         ${todo.length ? `<p class="muted" style="font-size:13px">Rated in an earlier session but not yet in this one (${todo.length}): <span class="ids">${todo.slice(0, 40).map(esc).join(' · ')}${todo.length > 40 ? ' …' : ''}</span></p>` : ''}
         <span class="muted" style="font-size:13px">The leaf ID names the physical leaf, such as the label on its dish or tag, and stays the same at every rating date so the Grapher can follow each leaf over time. It moves on to the next ID after each save; a batch gets IDs in file order, which you check before saving.</span>
-        <div class="row"><button class="btn primary" data-act="cam" data-kind="rate" ${S.clfRef ? '' : 'disabled'}>Photograph leaf</button><button class="btn" data-act="lib" data-kind="rate" ${S.clfRef ? '' : 'disabled'}>Choose one photo</button><button class="btn" data-act="batch" ${S.clfRef ? '' : 'disabled'}>Import a batch</button></div>
+        <div class="row"><button class="btn primary" data-act="cam" data-kind="rate" ${S.clfRef && ok ? '' : 'disabled'}>Photograph leaf</button><button class="btn" data-act="lib" data-kind="rate" ${S.clfRef && ok ? '' : 'disabled'}>Choose one photo</button><button class="btn" data-act="batch" ${S.clfRef && ok ? '' : 'disabled'}>Import a batch</button></div>
         <span class="muted" style="font-size:13px">A batch is rated automatically under the code above, in file-name order. Open any leaf afterwards to check or correct it. Long leaves such as corn or wheat: shoot them with your camera's <b>Pano</b> mode along the leaf, then use “Choose one photo”; wide images are turned upright automatically.</span>
-        <button class="btn quiet" data-act="synth" data-kind="rate" style="align-self:flex-start" ${S.clfRef ? '' : 'disabled'}>No specimen at hand? Load a synthetic diseased leaf</button></div></div>
+        <button class="btn quiet" data-act="synth" data-kind="rate" style="align-self:flex-start" ${S.clfRef && ok ? '' : 'disabled'}>No specimen at hand? Load a synthetic diseased leaf</button></div></div>
     </div></section>`;
   if (leaves.length) {
     const by = {}; for (const l of leaves) (by[l.code] = by[l.code] || []).push(l);
@@ -912,7 +980,7 @@ function csvOf(leaves) {
 const stem = s => s.replace(/[^A-Za-z0-9_\-]+/g, '_').replace(/^_+|_+$/g, '') || 'export';
 const byCode = (a, b) => a.code.localeCompare(b.code) || a.no - b.no;
 const serModel = m => m ? {...m, trees: m.trees.map(t => ({f: Array.from(t.f), t: Array.from(t.t), l: Array.from(t.l), r: Array.from(t.r), p: Array.from(t.p)}))} : null;
-function serClf(c, ver, clf, lclf) { return clf ? {...serModel(clf), id: clfId(c, ver), name: c.name, crop: c.crop, version: ver, leaf: serModel(lclf)} : null; }
+function serClf(c, ver, clf, lclf) { return clf ? {...serModel(clf), id: clfId(c, ver), name: c.name, crop: c.crop, version: ver, inputMode: c.inputMode || 'standard', pxPerMm: c.pxPerMm || null, lesionDef: c.lesionDef || {...LESION_DEFAULT}, leaf: serModel(lclf)} : null; }
 const FEATNAMES = ['R', 'G', 'B', 'L', 'a', 'b', 'saturation', 'excess_green', 'mean_r2_L', 'mean_r2_a', 'mean_r2_b', 'mean_r6_L', 'mean_r6_a', 'mean_r6_b', 'std_r2_L', 'grad_L'];
 const LEGEND = {background: '#000000', healthy: '#00A651', chlorotic: '#FFD400', necrotic: '#D7263D'};
 function leafFiles(all, files) { for (const l of all) { const st = l.imageId; files.push({name: 'masks/' + st + '.png', data: l.mask}); if (l.img) files.push({name: 'images/' + st + '.jpg', data: l.img}); if (l.orig) { const ext = (l.orig.name.match(/\.[A-Za-z0-9]+$/) || ['.jpg'])[0]; files.push({name: 'originals/' + st + ext, data: l.orig.buf}); } } }
@@ -921,15 +989,15 @@ async function actZip() {
   busy('Building ZIP…', .3); await tick();
   const all = (await DB.leavesOf(S.id)).sort(byCode), enc = new TextEncoder(), files = [];
   files.push({name: 'ratings.csv', data: enc.encode(csvOf(all))}); leafFiles(all, files);
-  files.push({name: 'classifier.json', data: enc.encode(JSON.stringify(serClf({id: S.clfRef.id, name: S.clfRef.name, crop: S.crop}, S.clfRef.version, S.clf, S.leafClf)))});
-  files.push({name: 'session.json', data: enc.encode(JSON.stringify({id: S.id, name: S.name, crop: S.crop, rater: S.rater, created: S.created, keep: S.keep, lastCode: S.lastCode, counters: S.counters, nextLeafId: S.nextLeafId || '', leafIds: S.leafIds || [], app_version: APP_VERSION, engine: ENGINE, classifier: S.clfRef, analysis_max_side_px: MAXSIDE, mask_legend: LEGEND, features: FEATNAMES, leaves: all.map(leafMeta)}, null, 1))});
+  files.push({name: 'classifier.json', data: enc.encode(JSON.stringify(serClf({id: S.clfRef.id, name: S.clfRef.name, crop: S.crop, inputMode: S.inputMode, pxPerMm: S.pxPerMm, lesionDef: S.lesionDef}, S.clfRef.version, S.clf, S.leafClf)))});
+  files.push({name: 'session.json', data: enc.encode(JSON.stringify({id: S.id, name: S.name, crop: S.crop, rater: S.rater, created: S.created, keep: S.keep, lastCode: S.lastCode, counters: S.counters, nextLeafId: S.nextLeafId || '', leafIds: S.leafIds || [], inputMode: S.inputMode || 'standard', pxPerMm: S.pxPerMm || null, lesionDef: S.lesionDef || {...LESION_DEFAULT}, app_version: APP_VERSION, engine: ENGINE, classifier: S.clfRef, analysis_max_side_px: MAXSIDE, mask_legend: LEGEND, features: FEATNAMES, leaves: all.map(leafMeta)}, null, 1))});
   const blob = makeZip(files); idle(); await saveFile(stem(S.name) + '.zip', blob);
 }
 async function actClfZip() {
   busy('Building ZIP…', .3); await tick();
   const all = (await DB.leavesOf(C.id)).sort(byCode), enc = new TextEncoder(), files = []; leafFiles(all, files);
   files.push({name: 'classifier.json', data: enc.encode(JSON.stringify(serClf(C, C.version, C.clf, C.leafClf)))});
-  files.push({name: 'classifier-info.json', data: enc.encode(JSON.stringify({id: C.id, name: C.name, crop: C.crop, created: C.created, version: C.version, locked: C.locked, reusedFrom: C.reusedFrom || null, app_version: APP_VERSION, engine: ENGINE, training_sample_counts: classCounts(C.samples), leaf_sample_counts: classCounts(leafDefaults(C).leafSamples).slice(0, 2), leaf_features: FEATNAMES.concat(['dL_bg', 'da_bg', 'db_bg']), reference_leaves: C.refLeaves, diseased_leaves: C.calibLeaves, mask_legend: LEGEND, features: FEATNAMES, leaves: all.map(leafMeta)}, null, 1))});
+  files.push({name: 'classifier-info.json', data: enc.encode(JSON.stringify({id: C.id, name: C.name, crop: C.crop, created: C.created, version: C.version, locked: C.locked, reusedFrom: C.reusedFrom || null, inputMode: C.inputMode || 'standard', pxPerMm: C.pxPerMm || null, lesionDef: C.lesionDef || {...LESION_DEFAULT}, app_version: APP_VERSION, engine: ENGINE, training_sample_counts: classCounts(C.samples), leaf_sample_counts: classCounts(leafDefaults(C).leafSamples).slice(0, 2), leaf_features: FEATNAMES.concat(['dL_bg', 'da_bg', 'db_bg']), reference_leaves: C.refLeaves, diseased_leaves: C.calibLeaves, mask_legend: LEGEND, features: FEATNAMES, leaves: all.map(leafMeta)}, null, 1))});
   files.push({name: 'samples/X.f32', data: new Uint8Array(C.samples.X.buffer.slice(0))}, {name: 'samples/y.u8', data: C.samples.y}, {name: 'samples/pending-X.f32', data: new Uint8Array(C.pending.X.buffer.slice(0))}, {name: 'samples/pending-y.u8', data: C.pending.y}, {name: 'samples/leaf-X.f32', data: new Uint8Array(C.leafSamples.X.buffer.slice(0))}, {name: 'samples/leaf-y.u8', data: C.leafSamples.y}, {name: 'samples/leaf-pending-X.f32', data: new Uint8Array(C.leafPending.X.buffer.slice(0))}, {name: 'samples/leaf-pending-y.u8', data: C.leafPending.y});
   const blob = makeZip(files); idle(); await saveFile(stem(C.name) + '-classifier.zip', blob);
 }
@@ -960,6 +1028,7 @@ async function importZip(file) {
       const X = z['samples/X.f32'], y = z['samples/y.u8'], pX = z['samples/pending-X.f32'], py = z['samples/pending-y.u8'];
       const rec = {id: info.id, name: info.name, crop: info.crop, created: info.created, version: info.version, locked: info.locked, reusedFrom: info.reusedFrom || undefined, clf: deserClf(zJson(z, 'classifier.json')), samples: X ? {X: new Float32Array(X.buffer.slice(X.byteOffset, X.byteOffset + X.byteLength)), y: new Uint8Array(y)} : emptySamples(), pending: pX ? {X: new Float32Array(pX.buffer.slice(pX.byteOffset, pX.byteOffset + pX.byteLength)), y: new Uint8Array(py)} : emptySamples(), refLeaves: info.reference_leaves || 0, calibLeaves: info.diseased_leaves || 0, app: APP_VERSION};
       const cj = zJson(z, 'classifier.json'); rec.leafClf = cj && cj.leaf ? deserClf(cj.leaf) : null; rec.leafSamples = zSamples(z, 'samples/leaf-X.f32', 'samples/leaf-y.u8'); rec.leafPending = zSamples(z, 'samples/leaf-pending-X.f32', 'samples/leaf-pending-y.u8');
+      rec.inputMode = info.inputMode; rec.pxPerMm = info.pxPerMm || undefined; rec.lesionDef = info.lesionDef; modeDefaults(rec);
       busy('Restoring reference leaves…', .6); await tick();
       const existing = await DB.get('clfs', rec.id); if (existing) for (const l of await DB.leavesOf(rec.id)) await DB.del('leaves', l.id);
       for (const l of await rebuildLeaves(z, rec.id, info.leaves || [])) await DB.put('leaves', l);
@@ -967,6 +1036,8 @@ async function importZip(file) {
     } else if (sess) {
       if (!sess.id) throw new Error('This session ZIP predates import support; export it again from the device it lives on.');
       const rec = {id: sess.id, name: sess.name, crop: sess.crop, rater: sess.rater, created: sess.created, keep: sess.keep, lastCode: sess.lastCode || '', counters: sess.counters || {}, nextLeafId: sess.nextLeafId || '', app: APP_VERSION, clfRef: sess.classifier, clf: deserClf(zJson(z, 'classifier.json'))}; { const cj = zJson(z, 'classifier.json'); rec.leafClf = cj && cj.leaf ? deserClf(cj.leaf) : null; }
+      rec.inputMode = sess.inputMode; rec.pxPerMm = sess.pxPerMm || undefined; rec.lesionDef = sess.lesionDef; modeDefaults(rec);
+      if (rec.clfRef) { const cj = zJson(z, 'classifier.json'); rec.clfRef.inputMode = rec.clfRef.inputMode || (cj && cj.inputMode) || 'standard'; if (rec.clfRef.inputMode === 'card') rec.clfRef.pxPerMm = rec.clfRef.pxPerMm || (cj && cj.pxPerMm) || rec.pxPerMm; }
       busy('Restoring leaves…', .6); await tick();
       const existing = await DB.get('sessions', rec.id); if (existing) for (const l of await DB.leavesOf(rec.id)) await DB.del('leaves', l.id);
       for (const l of await rebuildLeaves(z, rec.id, sess.leaves || [])) await DB.put('leaves', l);

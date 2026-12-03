@@ -858,7 +858,7 @@ async function viewNew() {
     <label class="field">Classifier<select id="ns-clf"></select></label>
     <div class="note" id="ns-none" hidden></div>
     <div class="row"><label class="field">Session name<input type="text" id="ns-name" value="Ratings ${today}"></label><label class="field">Rater (optional)<input type="text" id="ns-rater" placeholder="Initials"></label></div>
-    <label class="check"><input type="checkbox" id="ns-keep" checked><span><b>Keep a working copy of each image</b> (about 0.6 megapixels, 150–250 KB). Needed to re-open a rating with its photo and to export image and mask pairs for model training. Masks and numbers are always kept.</span></label>
+    <label class="check"><input type="checkbox" id="ns-keep" checked><span><b>Keep a working copy of each image</b> (about 0.6 megapixels, 150–250 KB; with the card, the leaf at the classifier's scale). Needed to re-open a rating with its photo and to export image and mask pairs for model training. Masks and numbers are always kept.</span></label>
     <button class="btn primary" data-act="create" id="ns-go">Create session</button></section>`;
   const sync = () => { const m = (document.querySelector('input[name=ns-mode]:checked') || {}).value || 'standard', same = clfs.filter(c => c.inputMode === m);
     $('#ns-clf').innerHTML = same.map(c => `<option value="${c.id}">${esc(c.name)} · ${esc(c.crop)} · v${c.version}</option>`).join('');
@@ -898,7 +898,7 @@ async function viewSession() {
         ${todo.length ? `<p class="muted" style="font-size:13px">Rated in an earlier session but not yet in this one (${todo.length}): <span class="ids">${todo.slice(0, 40).map(esc).join(' · ')}${todo.length > 40 ? ' …' : ''}</span></p>` : ''}
         <span class="muted" style="font-size:13px">The leaf ID names the physical leaf, such as the label on its dish or tag, and stays the same at every rating date so the Grapher can follow each leaf over time. It moves on to the next ID after each save; a batch gets IDs in file order, which you check before saving.</span>
         <div class="row"><button class="btn primary" data-act="cam" data-kind="rate" ${S.clfRef && ok ? '' : 'disabled'}>Photograph leaf</button><button class="btn" data-act="lib" data-kind="rate" ${S.clfRef && ok ? '' : 'disabled'}>Choose one photo</button><button class="btn" data-act="batch" ${S.clfRef && ok ? '' : 'disabled'}>Import a batch</button></div>
-        <span class="muted" style="font-size:13px">A batch is rated automatically under the code above, in file-name order. Open any leaf afterwards to check or correct it. Long leaves such as corn or wheat: shoot them with your camera's <b>Pano</b> mode along the leaf, then use “Choose one photo”; wide images are turned upright automatically.</span>
+        <span class="muted" style="font-size:13px">A batch is rated automatically under the code above, in file-name order. Open any leaf afterwards to check or correct it. Long leaves such as corn or wheat: shoot them with your camera's <b>Pano</b> mode along the leaf, then use “Choose one photo”; wide images are turned upright automatically.${isCard(S) ? ' With the card, panorama areas are approximate: the scale is exact only near the card.' : ''}</span>
         <button class="btn quiet" data-act="synth" data-kind="rate" style="align-self:flex-start" ${S.clfRef && ok ? '' : 'disabled'}>No specimen at hand? Load a synthetic diseased leaf</button></div></div>
     </div></section>`;
   if (leaves.length) {
@@ -918,9 +918,55 @@ async function viewSession() {
 }
 
 /* ---------- analysis (no UI) ---------- */
-// src: Blob or an already-decoded bitmap. card: result of detectCard on the same photo (card mode), or null
-async function analyze(src, clf, quiet, lclf, card) {
+/* ---------- card mode: fixed physical scale (phase D) ---------- */
+const MAX_CARD_PX = 4e6;
+// draw a photo rectangle at scale k (k <= 1), halving in steps so large reductions stay clean; rot turns it upright
+function resampleCrop(bmp, x0, y0, cw, ch, k, rot) {
+  const dw = Math.max(1, Math.round(cw * k)), dh = Math.max(1, Math.round(ch * k)); cw = dw / k; ch = dh / k; // exact scale k
+  let s = Math.min(1, 4 * k, Math.sqrt(16e6 / (cw * ch))), c = mkCanvas(Math.max(dw, Math.round(cw * s)), Math.max(dh, Math.round(ch * s))), g = c.getContext('2d');
+  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high'; g.drawImage(bmp, x0, y0, cw, ch, 0, 0, c.width, c.height);
+  while (c.width >= 2 * dw && c.height >= 2 * dh) { const n = mkCanvas(Math.max(dw, Math.round(c.width / 2)), Math.max(dh, Math.round(c.height / 2))), ng = n.getContext('2d'); ng.imageSmoothingQuality = 'high'; ng.drawImage(c, 0, 0, n.width, n.height); c = n; }
+  const w = rot ? dh : dw, h = rot ? dw : dh, out = mkCanvas(w, h), og = out.getContext('2d', {willReadFrequently: true}); og.imageSmoothingQuality = 'high';
+  if (rot) { og.translate(w, 0); og.rotate(Math.PI / 2); } og.drawImage(c, 0, 0, dw, dh); og.setTransform(1, 0, 0, 1, 0, 0);
+  return {canvas: out, g: og, w, h, cw, ch};
+}
+// 1 card found and greys read on the original (readCard) · 2 low-resolution leaf box · 3 crop with a 10 mm margin
+// 4 resample to exactly pxPerMm (scale measured at the card, uniform) · 5 colour correction · 6 features, leaf, tissue
+async function analyzeCard(bmp, clf, quiet, lclf, card, pxPerMm) {
+  const say = quiet ? () => {} : busy, W = bmp.width, Hh = bmp.height, ppmPhoto = card.pxPerMm;
+  if (ppmPhoto < pxPerMm * 0.98) return {retake: 'far'};
+  say('Finding the leaf…', .2); await tick();
+  const s0 = Math.min(1, Math.sqrt(MAXPX / (W * Hh))), lw = Math.max(1, Math.round(W * s0)), lh = Math.max(1, Math.round(Hh * s0)), lc = mkCanvas(lw, lh), lg = lc.getContext('2d', {willReadFrequently: true});
+  lg.imageSmoothingQuality = 'high'; lg.drawImage(bmp, 0, 0, lw, lh); const lim = lg.getImageData(0, 0, lw, lh); applyGains(lim.data, card.gains);
+  const lseg = segmentLeaf(computeFeatures(lim.data, lw, lh), lw, lh, undefined, polyMask(lw, lh, card.poly.map(p => [p[0] * s0, p[1] * s0]), 3 * ppmPhoto * s0));
+  let bx0 = lw, by0 = lh, bx1 = -1, by1 = -1; for (let y = 0; y < lh; y++) for (let x = 0; x < lw; x++) if (lseg.mask[y * lw + x]) { if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y; }
+  const m = 10 * ppmPhoto; let x0, y0, x1, y1;
+  if (bx1 < 0) { x0 = 0; y0 = 0; x1 = W; y1 = Hh; } else { x0 = Math.max(0, bx0 / s0 - m); y0 = Math.max(0, by0 / s0 - m); x1 = Math.min(W, (bx1 + 1) / s0 + m); y1 = Math.min(Hh, (by1 + 1) / s0 + m); }
+  const k = pxPerMm / ppmPhoto, rot = W > Hh * 1.6;
+  if ((x1 - x0) * (y1 - y0) * k * k > MAX_CARD_PX) return {retake: 'big', mp: (x1 - x0) * (y1 - y0) * k * k / 1e6};
+  say('Resampling to ' + pxPerMm + ' px/mm…', .3); await tick();
+  const R = resampleCrop(bmp, x0, y0, x1 - x0, y1 - y0, k, rot), w = R.w, h = R.h, base = R.canvas, g = R.g; if (bmp.close) bmp.close();
+  const baseOrig = mkCanvas(w, h); baseOrig.getContext('2d').drawImage(base, 0, 0);
+  const im = g.getImageData(0, 0, w, h); applyGains(im.data, card.gains); g.putImageData(im, 0, 0);
+  const toWork = (x, y) => { const u = (x - x0) * k, v = (y - y0) * k; return rot ? [w - v, u] : [u, v]; };
+  const poly = card.poly.map(p => toWork(p[0], p[1])), excl = polyMask(w, h, poly, 2 * pxPerMm);
+  say('Measuring colour and texture…', .45); await tick();
+  const feat = computeFeatures(im.data, w, h);
+  say('Finding the leaf…', .55); await tick();
+  const seg = await segmentAuto(feat, w, h, lclf || null, null, quiet, excl), labels = new Uint8Array(w * h);
+  await classify(clf, feat, seg.mask, labels, w, h, 'Classifying tissue…', quiet);
+  const warn = []; if (seg.frac < .02) warn.push('Very little leaf was found. Check the background contrast, or outline the leaf with the Leaf brush.'); if (seg.edge > 40) warn.push('The leaf touches the edge of the photo, so part of it may be missing from the rating.');
+  if (rot) warn.push('Panorama: the scale is measured at the card and is only exact near it, so areas far along the leaf are approximate.');
+  const cc = {r: card.gains.r, g: card.gains.g, b: card.gains.b, wb: card.gains.wb, exposure: card.gains.exposure, used: card.gains.used};
+  return {w, h, base, feat, leaf: seg.mask, labels, warn, bg: seg.bg, segMethod: seg.method, excl, panorama: rot, baseOrig, cc, pxPerMm,
+    card: {poly, pxPerMmPhoto: ppmPhoto, pxPerMmWork: pxPerMm, skew: card.skew, crop: [Math.round(x0), Math.round(y0), Math.round(x1 - x0), Math.round(y1 - y0)]}};
+}
+
+// src: Blob or an already-decoded bitmap. card: result of readCard on the same photo (card mode), or null.
+// pxPerMm: the card classifier's fixed analysis scale; with a card it switches to the card pipeline.
+async function analyze(src, clf, quiet, lclf, card, pxPerMm) {
   const say = quiet ? () => {} : busy;
+  if (card && card.found && pxPerMm) return analyzeCard(src instanceof Blob ? await decode(src) : src, clf, quiet, lclf, card, pxPerMm);
   const bmp = src instanceof Blob ? await decode(src) : src, rot = bmp.width > bmp.height * 1.6, sc = Math.min(1, MAXSIDE / Math.max(bmp.width, bmp.height), Math.sqrt(MAXPX / (bmp.width * bmp.height))), sw = Math.max(1, Math.round(bmp.width * sc)), sh = Math.max(1, Math.round(bmp.height * sc)), w = rot ? sh : sw, h = rot ? sw : sh;
   const base = mkCanvas(w, h), g = base.getContext('2d', {willReadFrequently: true}); if (rot) { g.translate(w, 0); g.rotate(Math.PI / 2); } g.drawImage(bmp, 0, 0, sw, sh); g.setTransform(1, 0, 0, 1, 0, 0); if (bmp.close) bmp.close();
   let baseOrig = null, cc = null;
@@ -942,7 +988,7 @@ function overlayCanvas(A) { const c = mkCanvas(A.w, A.h), g = c.getContext('2d')
 async function maskPng(A) { const c = mkCanvas(A.w, A.h), g = c.getContext('2d'), im = g.createImageData(A.w, A.h), d = im.data; for (let i = 0; i < A.labels.length; i++) { const l = A.labels[i], o = i * 4; if (l) { const q = CLS[l].rgb; d[o] = q[0]; d[o + 1] = q[1]; d[o + 2] = q[2]; } d[o + 3] = 255; } g.putImageData(im, 0, 0); return await (await toBlob(c, 'image/png')).arrayBuffer(); }
 function thumbOf(A) { const s = 160 / Math.max(A.w, A.h), c = mkCanvas(Math.round(A.w * s), Math.round(A.h * s)), g = c.getContext('2d'); g.drawImage(A.base, 0, 0, c.width, c.height); g.drawImage(overlayCanvas(A), 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', .7); }
 async function buildRecord(A, opts) {
-  const counts = countOf(A.labels), rec = opts.rec || {id: uid(), sid: opts.sid, kind: opts.kind, code: opts.code, no: opts.no, imageId: opts.code + '-' + pad3(opts.no), time: new Date().toISOString(), clfVersion: opts.clfVersion, clfId: opts.clfId, w: A.w, h: A.h, autoCounts: A.auto || counts, img: null, orig: null, flags: A.warn || [], segMethod: A.segMethod || 'colour', card: A.card || null, panorama: !!A.panorama, cc: A.cc || null};
+  const counts = countOf(A.labels), rec = opts.rec || {id: uid(), sid: opts.sid, kind: opts.kind, code: opts.code, no: opts.no, imageId: opts.code + '-' + pad3(opts.no), time: new Date().toISOString(), clfVersion: opts.clfVersion, clfId: opts.clfId, w: A.w, h: A.h, autoCounts: A.auto || counts, img: null, orig: null, flags: A.warn || [], segMethod: A.segMethod || 'colour', card: A.card || null, panorama: !!A.panorama, cc: A.cc || null, pxPerMm: A.pxPerMm || null};
   rec.counts = counts; rec.pct = pcts(counts); rec.corrected = !!A.corrected; rec.mask = await maskPng(A); rec.thumb = thumbOf(A); rec.notes = opts.notes ?? rec.notes ?? ''; if (opts.leafId !== undefined) rec.leafId = opts.leafId; else if (rec.leafId === undefined) rec.leafId = '';
   if (!opts.rec && opts.keep) rec.img = await (await toBlob(A.baseOrig || A.base, 'image/jpeg', .88)).arrayBuffer(); // card mode: uncorrected; the gains are in rec.cc
   if (opts.keepOrig && !rec.orig && A.orig) rec.orig = {buf: await A.orig.arrayBuffer(), name: A.origName || 'image.jpg', type: A.orig.type || 'image/jpeg'}; if (opts.keepOrig === false) rec.orig = null;
@@ -958,7 +1004,8 @@ async function openImage(source, kind) {
     let blob = source; if (source instanceof HTMLCanvasElement) blob = await toBlob(source, 'image/jpeg', .92);
     const cardMode = isCard(mode === 'train' ? C : S); let bmp = blob, card = null;
     if (cardMode) { busy('Finding the reference card…', .1); await tick(); bmp = await decode(blob); card = readCard(bmp); if (!card.found || !card.ok) { if (bmp.close) bmp.close(); idle(); viewRetake(card, kind); return; } }
-    const A = await analyze(bmp, kind === 'trainref' ? null : (mode === 'train' ? C.clf : S.clf), false, mode === 'train' ? C.leafClf : S.leafClf, card);
+    const A = await analyze(bmp, kind === 'trainref' ? null : (mode === 'train' ? C.clf : S.clf), false, mode === 'train' ? C.leafClf : S.leafClf, card, cardMode ? (mode === 'train' ? C.pxPerMm : S.pxPerMm) : 0);
+    if (A.retake) { idle(); viewRetake({found: true, reason: A.retake, mp: A.mp}, kind); return; }
     E = Object.assign(A, {leafId: kind === 'rate' ? S.nextLeafId : '', mode, kind, ltrain: mode === 'train' ? new Uint8Array(A.w * A.h) : null, corrLeaf: [[], []], train: kind === 'calib' ? new Uint8Array(A.w * A.h) : null, tool: kind === 'trainref' ? 'leaf' : 'c2', size: 10, zoom: 1, undo: [], orig: blob, origName: source.name || 'image.jpg', corrected: false, rec: null, auto: countOf(A.labels), notes: '', keepOrig: false, corrPix: [[], [], []]});
     idle(); viewEditor();
   } catch (err) { idle(); toast(err && err.message ? err.message : 'The image could not be processed.'); }
@@ -987,6 +1034,8 @@ function viewRetake(det, kind) {
     <div class="note">${esc(CARD_MSG[det && det.reason] || CARD_MSG.nocard)}</div>
     <p>Nothing was saved. ${train ? 'This classifier' : 'This session'} uses the reference card, so every photo must show it: flat on the sheet next to the leaf, all four black corner squares in view, the phone held parallel to the sheet.</p>
     ${det && det.found && det.reason === 'skew' ? `<p class="muted" style="font-size:13px">Measured skew ${fmt(det.skew * 100)}%; the limit is 10%.</p>` : ''}
+    ${det && det.reason === 'big' ? `<p class="muted" style="font-size:13px">At this classifier's scale the leaf would need ${fmt(det.mp)} megapixels; the limit is ${MAX_CARD_PX / 1e6}. Photograph part of the leaf, or use a classifier with fewer pixels per mm.</p>` : ''}
+    ${det && det.reason === 'far' ? `<p class="muted" style="font-size:13px">The photo has fewer pixels per mm at the card than the classifier analyses at, so detail would have to be invented.</p>` : ''}
     <div class="row"><button class="btn primary" data-act="cam" data-kind="${kind}">Retake</button><button class="btn" data-act="lib" data-kind="${kind}">Choose another photo</button></div></section>`;
 }
 
@@ -998,11 +1047,11 @@ async function runBatch(files) {
   for (const [fi, f] of list.entries()) {
     busy(`Rating ${fi + 1} of ${list.length}: ${f.name}`, fi / list.length); await tick();
     try { let src = f, card = null; if (cardMode) { src = await decode(f); card = readCard(src); if (!card.found || !card.ok) { if (src.close) src.close(); skipped.push({name: f.name, reason: card.reason || 'nocard'}); continue; } }
-      const A = await analyze(src, S.clf, true, S.leafClf, card); A.orig = f; A.origName = f.name; const no = (S.counters[code] || 0) + 1; const rec = await buildRecord(A, {sid: S.id, kind: 'rate', code, no, clfVersion: S.clfRef.version, clfId: S.clfRef.clfId, keep: S.keep, notes: 'batch: ' + f.name, leafId: id}); made.push(rec.id); S.counters[code] = no; if (id) { used.add(id); id = suggestNext(id, used); } if (A.warn.length) flagged++; done++; await saveS(); }
+      const A = await analyze(src, S.clf, true, S.leafClf, card, cardMode ? S.pxPerMm : 0); if (A.retake) { skipped.push({name: f.name, reason: A.retake}); continue; } A.orig = f; A.origName = f.name; const no = (S.counters[code] || 0) + 1; const rec = await buildRecord(A, {sid: S.id, kind: 'rate', code, no, clfVersion: S.clfRef.version, clfId: S.clfRef.clfId, keep: S.keep, notes: 'batch: ' + f.name, leafId: id}); made.push(rec.id); S.counters[code] = no; if (id) { used.add(id); id = suggestNext(id, used); } if (A.warn.length) flagged++; done++; await saveS(); }
     catch (e) { failed++; console.error(e); }
   }
   if (id) S.nextLeafId = id; await syncIds(S);
-  idle(); toast(`${done} leaves rated under ${code}${flagged ? ', ' + flagged + ' flagged to check' : ''}${skipped.length ? ', ' + skipped.length + ' skipped: no card found' : ''}${failed ? ', ' + failed + ' could not be read' : ''}.${made.length ? ' Check the leaf IDs, then save.' : ''}`);
+  idle(); toast(`${done} leaves rated under ${code}${flagged ? ', ' + flagged + ' flagged to check' : ''}${skipped.length ? ', ' + skipped.length + ' skipped: no usable card' : ''}${failed ? ', ' + failed + ' could not be read' : ''}.${made.length ? ' Check the leaf IDs, then save.' : ''}`);
   if (made.length || skipped.length) viewIds(made, true, skipped); else viewSession();
 }
 
@@ -1016,7 +1065,7 @@ async function viewIds(only, fromBatch, skipped) {
   dropIdUrls();
   setTop('Leaf IDs', shown.length + (shown.length === 1 ? ' leaf' : ' leaves'), () => { dropIdUrls(); viewSession(); });
   const src = l => { if (l.img) { const u = URL.createObjectURL(new Blob([l.img], {type: 'image/jpeg'})); idUrls.push(u); return u; } return l.thumb; };
-  const skipHtml = skipped && skipped.length ? `<section class="panel"><div class="note">${skipped.length} photo${skipped.length > 1 ? 's' : ''} skipped: no card found. ${skipped.length > 1 ? 'They were' : 'It was'} not rated and used no leaf ID. Retake ${skipped.length > 1 ? 'them' : 'it'} with the whole card in view.</div><p class="ids">${skipped.map(k => esc(k.name) + (k.reason === 'skew' ? ' (phone not parallel)' : '')).join(' · ')}</p></section>` : '';
+  const skipHtml = skipped && skipped.length ? `<section class="panel"><div class="note">${skipped.length} photo${skipped.length > 1 ? 's' : ''} skipped: no usable card. ${skipped.length > 1 ? 'They were' : 'It was'} not rated and used no leaf ID. Retake ${skipped.length > 1 ? 'them' : 'it'} with the whole card in view.</div><p class="ids">${skipped.map(k => esc(k.name) + ({skew: ' (phone not parallel)', far: ' (too far away)', big: ' (leaf too large for the scale)', patches: ' (grey patches unreadable)'}[k.reason] || '')).join(' · ')}</p></section>` : '';
   $('#view').innerHTML = idList() + skipHtml + `<section class="panel"><p>${fromBatch ? 'The batch was given leaf IDs in file-name order, starting from the ID you entered. ' : ''}Check that each photo has the ID of its leaf: the ID written on its dish, tag or label. Use the same ID for the same leaf at every date. Photos are in rating order.</p>
     <div class="row"><button class="btn" data-act="idfill">Number down from the first ID</button></div><p class="muted" id="iddup" style="font-size:13px"></p></section>
     <div class="idgrid">${shown.map(l => `<div class="idcard"><img alt="" src="${src(l)}"><div class="in"><span>${esc(l.imageId)} · ${fmt(l.pct.dis)}%${l.notes ? ' · ' + esc(l.notes.replace(/^batch: /, '')) : ''}</span><input type="text" class="leafid" data-id="${l.id}" value="${esc(l.leafId || '')}" placeholder="Leaf ID" autocapitalize="characters" autocomplete="off" list="knownids" aria-label="Leaf ID for ${esc(l.imageId)}"></div></div>`).join('')}</div>`;
@@ -1145,7 +1194,8 @@ function drawCardOutline() {
   const cv = $('#cvCard'); if (!cv || !E.card || !E.card.poly) return; cv.width = E.w; cv.height = E.h; const g = cv.getContext('2d'), p = E.card.poly, lw = Math.max(1.5, E.w / 500);
   g.strokeStyle = '#7CFFB2'; g.lineWidth = lw; g.beginPath(); p.forEach((q, i) => i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1])); g.closePath(); g.stroke();
   const top = p.reduce((a, q) => q[1] < a[1] ? q : a), fs = Math.max(12, E.w / 45); g.font = `600 ${fs}px sans-serif`; const t = 'card ✓', tw = g.measureText(t).width;
-  const x = Math.min(E.w - tw - 8, Math.max(4, top[0] - tw / 2)), y = Math.max(fs + 4, top[1] - lw * 3);
+  const seen = top[0] > 0 && top[0] < E.w && top[1] > fs && top[1] < E.h; // in card mode the photo is cropped to the leaf, so the card is usually out of view
+  const x = seen ? Math.min(E.w - tw - 8, Math.max(4, top[0] - tw / 2)) : 8, y = seen ? Math.max(fs + 4, top[1] - lw * 3) : fs + 6;
   g.fillStyle = 'rgba(11,15,13,.75)'; g.fillRect(x - 4, y - fs, tw + 8, fs + 6); g.fillStyle = '#7CFFB2'; g.fillText(t, x, y);
 }
 function updateStats() {
@@ -1268,7 +1318,7 @@ async function actClfZip() {
   const blob = makeZip(files); idle(); await saveFile(stem(C.name) + '-classifier.zip', blob);
 }
 
-const leafMeta = l => ({card: l.card || null, cc: l.cc || null, panorama: !!l.panorama, segMethod: l.segMethod || 'colour', id: l.id, leafId: l.leafId || '', kind: l.kind, code: l.code, no: l.no, imageId: l.imageId, time: l.time, clfVersion: l.clfVersion, clfId: l.clfId, w: l.w, h: l.h, counts: l.counts, autoCounts: l.autoCounts, corrected: l.corrected, notes: l.notes || '', flags: l.flags || [], origName: l.orig ? l.orig.name : null, origType: l.orig ? l.orig.type : null});
+const leafMeta = l => ({card: l.card || null, cc: l.cc || null, panorama: !!l.panorama, pxPerMm: l.pxPerMm || null, segMethod: l.segMethod || 'colour', id: l.id, leafId: l.leafId || '', kind: l.kind, code: l.code, no: l.no, imageId: l.imageId, time: l.time, clfVersion: l.clfVersion, clfId: l.clfId, w: l.w, h: l.h, counts: l.counts, autoCounts: l.autoCounts, corrected: l.corrected, notes: l.notes || '', flags: l.flags || [], origName: l.orig ? l.orig.name : null, origType: l.orig ? l.orig.type : null});
 const zSamples = (z, a, b) => { const X = z[a], y = z[b]; return X && y && y.length ? {X: new Float32Array(X.buffer.slice(X.byteOffset, X.byteOffset + X.byteLength)), y: new Uint8Array(y)} : emptySamples(); };
 function deserClf(j) { if (!j || !j.trees) return null; return {engine: j.engine || ENGINE, F: j.F || F, trees: j.trees.map(t => ({f: Int8Array.from(t.f), t: Float32Array.from(t.t), l: Int32Array.from(t.l), r: Int32Array.from(t.r), p: Float32Array.from(t.p)})), trainedAt: j.trainedAt, counts: j.counts}; }
 async function rebuildLeaves(z, sid, metas) {
@@ -1361,7 +1411,7 @@ $('#zipInput').addEventListener('change', e => { const f = e.target.files && e.t
 $('#batchInput').addEventListener('change', e => { if (e.target.files && e.target.files.length && S) runBatch(e.target.files); });
 
 // test hook: pure functions for tests/*.html, only when the page is opened with #selftest
-if (location.hash === '#selftest') window.__LR = {CARD_V1, cardCanvas, detectCard, readCard, readPatches, fitGains, applyGains, toSrgb8, cardCandidates, cardQuads, grabRegion, refineFid, checkBar, homography, hApply, hScale, decode, mkCanvas, GLUT, lstar8};
+if (location.hash === '#selftest') window.__LR = {CARD_V1, cardCanvas, detectCard, analyzeCard, resampleCrop, polyMask, readCard, readPatches, fitGains, applyGains, toSrgb8, cardCandidates, cardQuads, grabRegion, refineFid, checkBar, homography, hApply, hScale, decode, mkCanvas, GLUT, lstar8};
 DB.open().then(async ok => { try { if (ok && navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {} }).then(migrate).then(() => viewHome('rate'));
 })();
 </script>

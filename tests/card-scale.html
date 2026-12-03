@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scale tests</title>
+<style>
+:root{--bg:#fff;--ink:#111;--ok:#1a7f37;--bad:#b42318}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#111;--ink:#eee;--ok:#4ac26b;--bad:#ff8b7b}}
+:root[data-theme="dark"]{--bg:#111;--ink:#eee;--ok:#4ac26b;--bad:#ff8b7b}
+body{background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif;margin:0;padding:16px}
+pre{white-space:pre-wrap;font:12px ui-monospace,Menlo,monospace}.ok{color:var(--ok)}.bad{color:var(--bad)}iframe{display:none}
+#view canvas{max-width:100%;border:1px solid #888}
+</style></head><body>
+<h1 style="font-size:18px">Fixed physical scale: synthetic disc sheet</h1>
+<p>Spec 001 phase D, synthetic stand-in for validations 2 and 3. A disc test sheet panel (discs of 1, 2, 3, 4, 6 and 10 mm) and card v1 lie in one plane, photographed with perspective, a colour cast and noise. The app's card pipeline crops and resamples to 5 px/mm; discs are then measured as dark connected regions. Also checks a 100 mm bar: it should be 500 px long.</p>
+<pre id="out">Loading the app…</pre>
+<div id="view"></div>
+<iframe id="app" src="../index.html#selftest"></iframe>
+<script>
+(async () => {
+  const out = document.getElementById('out'), qs = new URLSearchParams(location.search), PPM = +(qs.get('ppm') || 5);
+  const fr = document.getElementById('app'); await new Promise(r => fr.addEventListener('load', r));
+  let LR = null; for (let k = 0; k < 100 && !LR; k++) { LR = fr.contentWindow.__LR; if (!LR) await new Promise(r => setTimeout(r, 50)); }
+  if (!LR) { out.textContent = 'No test hook.'; return; }
+  // plane texture in mm (y down): disc panel x 5..115, y 10..135 with a 100 x 4 mm bar at y 123; card at x 125..217, y 45..103
+  const T = 12, PW = 225, PH = 150, tex = LR.mkCanvas(PW * T, PH * T), g = tex.getContext('2d');
+  g.fillStyle = '#2c5aa0'; g.fillRect(0, 0, tex.width, tex.height);
+  g.fillStyle = '#d0d0d0'; g.fillRect(5 * T, 10 * T, 110 * T, 125 * T);
+  const rows = [[1, 5, 22], [2, 5, 34], [3, 5, 47], [4, 5, 61], [6, 4, 79], [10, 3, 103]]; g.fillStyle = '#000';
+  for (const [d, n, y] of rows) for (let i = 0; i < n; i++) { const x = 5 + 110 * (i + 1) / (n + 1); g.beginPath(); g.arc(x * T, y * T, d / 2 * T, 0, 7); g.fill(); }
+  g.fillStyle = '#000'; g.fillRect(10 * T, 123 * T, 100 * T, 4 * T);
+  g.drawImage(LR.cardCanvas(T), 125 * T, 45 * T);
+  const td = g.getImageData(0, 0, tex.width, tex.height).data, TW = tex.width, TH = tex.height;
+  const toLin = v => { v /= 255; return v <= .04045 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4); }, LIN = new Float32Array(256).map((_, i) => toLin(i));
+  const toS = v => { v = Math.max(0, Math.min(1, v)); return 255 * (v <= .0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - .055); };
+  function render(tiltDeg, ppmPhoto, gain) {
+    const W = 3000, Hh = 2250, f = W * .9, Dz = f / ppmPhoto, t = tiltDeg * Math.PI / 180;
+    const proj = (X, Y) => { const p = [X - PW / 2, -(Y - PH / 2), 0], q = [p[0], p[1] * Math.cos(t), p[1] * Math.sin(t)], z = q[2] + Dz; return [W / 2 + f * q[0] / z, Hh / 2 - f * q[1] / z]; };
+    const src = [[0, 0], [PW, 0], [PW, PH], [0, PH]], Hi = LR.homography(src.map(p => proj(...p)), src);
+    const cv = LR.mkCanvas(W, Hh), cg = cv.getContext('2d'), im = cg.createImageData(W, Hh), d = im.data;
+    for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) { const o = (y * W + x) * 4; d[o + 3] = 255;
+      const [X, Y] = LR.hApply(Hi, x + .5, y + .5); if (X < 0 || Y < 0 || X >= PW || Y >= PH) { d[o] = 40; d[o + 1] = 70; d[o + 2] = 120; continue; }
+      const tx = X * T - .5, ty = Y * T - .5, i0 = Math.max(0, Math.min(TW - 2, Math.floor(tx))), j0 = Math.max(0, Math.min(TH - 2, Math.floor(ty))), fx = tx - i0, fy = ty - j0;
+      for (let c = 0; c < 3; c++) { const v = td[(j0 * TW + i0) * 4 + c] * (1 - fx) * (1 - fy) + td[(j0 * TW + i0 + 1) * 4 + c] * fx * (1 - fy) + td[((j0 + 1) * TW + i0) * 4 + c] * (1 - fx) * fy + td[((j0 + 1) * TW + i0 + 1) * 4 + c] * fx * fy; d[o + c] = toS(LIN[Math.round(v)] * gain[c]) + (Math.random() - .5) * 4; } }
+    cg.putImageData(im, 0, 0); return cv;
+  }
+  const lstar = (r, g2, b) => { const Y = .2126 * LIN[r] + .7152 * LIN[g2] + .0722 * LIN[b]; return 116 * (Y > .008856 ? Math.cbrt(Y) : 7.787 * Y + 16 / 116) - 16; };
+  function measure(A) {
+    const w = A.w, h = A.h, d = A.base.getContext('2d').getImageData(0, 0, w, h).data, dark = new Uint8Array(w * h);
+    for (let i = 0; i < w * h; i++) dark[i] = A.leaf[i] && lstar(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]) < 47 ? 1 : 0; // midway between the grey panel (L* ~84) and black print (~10)
+    const lab = new Int32Array(w * h), comps = []; let cur = 0;
+    for (let s = 0; s < w * h; s++) { if (!dark[s] || lab[s]) continue; cur++; const st = [s]; lab[s] = cur; let a = 0, mnx = w, mxx = 0;
+      while (st.length) { const i = st.pop(), x = i % w; a++; if (x < mnx) mnx = x; if (x > mxx) mxx = x; for (const j of [x ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) if (j >= 0 && j < w * h && dark[j] && !lab[j]) { lab[j] = cur; st.push(j); } }
+      comps.push({a, len: mxx - mnx + 1}); }
+    return comps;
+  }
+  const lines = [], allPass = [];
+  for (const [tilt, ppmPhoto, gain] of [[0, 12, [1, 1, 1]], [1, 12, [1, 1, 1]], [2, 12, [1.2, 1, .8]], [4, 12, [1.2, 1, .8]], [8, 11, [.85, 1, 1.25]]]) {
+    const cv = render(tilt, ppmPhoto, gain), card = LR.readCard(cv);
+    if (!card.found || !card.ok) { lines.push(`tilt ${tilt}°: card not usable (${card.reason})`); allPass.push(false); continue; }
+    const A = await LR.analyzeCard(cv, null, true, null, card, PPM); if (A.retake) { lines.push(`tilt ${tilt}°: retake ${A.retake}`); allPass.push(false); continue; }
+    const comps = measure(A), bar = comps.reduce((a, c) => c.a > a.a ? c : a, {a: 0}), barMm = bar.len / PPM;
+    const byD = {}; for (const c of comps) { if (c === bar || c.a < 3) continue; let best = null, bd = Infinity; for (const [d] of rows) { const e = Math.abs(Math.log(c.a / (Math.PI * d * d / 4 * PPM * PPM))); if (e < bd) { bd = e; best = d; } } (byD[best] = byD[best] || []).push(c.a / (PPM * PPM)); }
+    lines.push(`tilt ${tilt}°, photo ${ppmPhoto} px/mm at the plane centre, cast ${gain.join('/')}: card ${card.pxPerMm.toFixed(2)} px/mm, skew ${(card.skew * 100).toFixed(1)}%, work image ${A.w}×${A.h}`);
+    const barOk = Math.abs(barMm / 100 - 1) < .01; allPass.push(barOk);
+    lines.push(`  100 mm bar → ${bar.len} px = ${barMm.toFixed(1)} mm (${((barMm / 100 - 1) * 100).toFixed(2)}%) ${barOk ? '✓' : '✗'}`);
+    for (const [d, n] of rows) { const v = byD[d] || [], exp = Math.PI * d * d / 4, mean = v.reduce((a, b) => a + b, 0) / (v.length || 1), e = (mean / exp - 1) * 100, ok = v.length === n && Math.abs(e) < 5;
+      if (d >= 2) allPass.push(ok); lines.push(`  d=${d} mm: ${v.length}/${n} found, mean ${mean.toFixed(2)} mm² vs ${exp.toFixed(2)} (${e >= 0 ? '+' : ''}${e.toFixed(1)}%) ${ok ? '✓' : (d < 2 ? '(not required)' : '✗')}`); }
+    if (tilt === 4) { const v = document.getElementById('view'); A.base.style.width = '420px'; v.appendChild(A.base); }
+  }
+  const pass = allPass.every(Boolean);
+  out.innerHTML = `<b class="${pass ? 'ok' : 'bad'}">${pass ? 'PASS' : 'FAIL'}</b> (bar within 1%, discs ≥ 2 mm within 5%)\n` + lines.join('\n');
+  window.__results = {pass, lines};
+})();
+</script>
+</body></html>

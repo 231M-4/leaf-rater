@@ -9,8 +9,8 @@ Phone-first web app that measures disease severity on crop leaves as % of leaf a
 
 Once GitHub Pages is on:
 
-- App: `https://<username>.github.io/leaf-rater/`
-- Grapher: `https://<username>.github.io/leaf-rater/grapher/`
+- App: `https://231M-4.github.io/leaf-rater/`
+- Grapher: `https://231M-4.github.io/leaf-rater/grapher/`
 
 Both are single HTML files with no server: images and ratings stay in the browser on your device (IndexedDB) and move between devices only by ZIP export and import.
 

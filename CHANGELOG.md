@@ -11,7 +11,7 @@ Spec 001: reference card, colour correction, fixed physical scale, lesion measur
 - **Input modes.** A classifier is either *standard* (as before) or *card* (chosen when it is created, cannot change). Sessions ask "Will you use the reference card?" and only offer matching classifiers. A session whose classifier doesn't match is blocked from rating. Existing classifiers and sessions are migrated to *standard*; old ZIPs import as *standard*.
 - **Card detection (card mode).** Finds the four corner squares, uses the hollow one for orientation, fits a homography and checks the scale bar. A photo without a usable card is not rated: the retake screen says why (no card, skew, unreadable greys, too far away, leaf too large). In a batch such photos are skipped, listed, and use no leaf ID.
 - **Colour correction (card mode).** Red and blue gains are fitted to the four greys, and an exposure gain brings G2 to L* 50. The working image is stored uncorrected, with the gains, so a reopened leaf reproduces exactly. The eye button shows the uncorrected photo.
-- **Fixed scale (card mode).** The leaf is cropped and resampled to the classifier's px/mm (default 5), without drawing the full-resolution photo.
+- **Fixed scale (card mode).** The perspective is removed with the card's homography: the sheet plane is resampled as if seen from straight above, at exactly the classifier's px/mm (default 5) everywhere in the image, not only at the card. The leaf keeps the orientation it has in the photo. The full-resolution photo is never drawn whole. This assumes the leaf lies flat in the plane of the card. Each leaf records the homography and plane offset, so the warp can be reproduced.
 - **Lesions (both modes).** Lesions are counted on the mask at every save (single, batch, corrections). Definition per classifier: necrotic only, or necrotic plus chlorotic halo; minimum size. Touching lesions merge. The editor has a "Show lesions" view that outlines and numbers them.
 - **CSV.** 18 columns added before `flags, notes`, as in the spec. The mm² columns are empty in standard mode. Session ZIPs gain `lesions.csv` (card leaves only). Leaves rated before 0.8 get `lesion_count` computed from the stored mask at export; their row is flagged `lesions computed at export`.
 - **Grapher.** Skips the new text columns. "Exclude flagged leaves" ignores the `lesions computed at export` note.
@@ -24,13 +24,14 @@ Spec 001: reference card, colour correction, fixed physical scale, lesion measur
 
 **Tested (synthetic and in the app, at 400 px width)**
 - `tests/card-synthetic.html`: 100/100 cards found on two seeds, with tilt up to 15° and ±30% casts. Maximum scale error 0.04%, grey ΔE ≤ 1.1, G2 within 0.02 L*.
-- `tests/card-scale.html`: 100 mm bar and discs of 1–10 mm through the whole pipeline. See the tilt finding below.
+- `tests/card-scale.html`: 100 mm bar and discs of 1–10 mm through the whole pipeline, at tilts of 0–12°, with the sheet rotated 30° and 90°. With perspective warping the bar is within 0.15% at every tilt (it was +3.6% at 8° with one uniform scale), and discs of 2 mm and up are within 3%.
+- In the app at 400 px width: a synthetic leaf (ellipse of 3,958 mm²) photographed at 8° tilt with the sheet rotated 10° measured 3,957 mm² (−0.03%); the leaf saves, reopens and shows the card outline.
 - `tests/lesions.html`: disc areas within 2% from 2 mm up (1 mm: −18%, about 20 px), merging, 8-connectivity, minimum size, halo, definition strings; 15 ms on a 0.6 MP leaf.
 - Regression against v0.7.1, same origin and same database: two real sample photos batch-rated in a standard session with both versions. Masks and working images are identical byte for byte, and the first 25 CSV columns are identical apart from `app_version`. The tissue code (`computeFeatures`, `classify`, `trainRF`, `despeckle`) is unchanged.
 - Card session ZIP round trip (card data, gains, lesions, mode) and the mode guard after import.
 
 **Still open**
-- **Tilt.** Within the 10% skew limit, a uniform scale is not accurate to 1%. Over 100 mm, the error is +0.4% at 1° tilt, +0.8% at 2°, +1.8% at 4° and +3.6% at 8°. Needs a decision: a tighter skew limit (about 1%) or perspective warping.
+- **Tilt** is now corrected by perspective warping (decided after the build; the spec listed it as out of scope). The 10% skew limit stays. Not covered by the synthetic tests: lens distortion, and leaves that curl up out of the sheet plane.
 - **Halo width** is quantised to whole pixels (0.2 mm at 5 px/mm); a 1 mm halo area reads within ±6%.
 - **Real-photo validation (spec items 2–4)** needs a printed card: ruler at 0°/tilted, disc test sheet, and the control leaf under three lights. The synthetic tests have no lens distortion, glare or real paper.
 - The regression test classifier rated both samples 0% diseased. So tissue classification was checked through the unchanged code, not on diseased leaves.

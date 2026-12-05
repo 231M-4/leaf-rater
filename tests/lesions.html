@@ -10,10 +10,10 @@ pre{white-space:pre-wrap;font:12px ui-monospace,Menlo,monospace}.ok{color:var(--
 <h1 style="font-size:18px">Lesion measurement on hand-built masks</h1>
 <p>Spec 001 phase C. Masks are drawn directly (0 background, 1 healthy, 2 chlorotic, 3 necrotic), so this checks the lesion rules, not the classifier.</p>
 <pre id="out">Loading the app…</pre>
-<iframe id="app" src="../index.html#selftest"></iframe>
+<iframe id="app"></iframe>
 <script>
 (async () => {
-  const out = document.getElementById('out'), fr = document.getElementById('app'); await new Promise(r => fr.addEventListener('load', r));
+  const out = document.getElementById('out'), fr = document.getElementById('app'); fr.src = '../index.html?fresh=' + Date.now() + '#selftest'; /* never a cached copy of the app */ await new Promise(r => fr.addEventListener('load', r));
   let LR = null; for (let k = 0; k < 100 && !LR; k++) { LR = fr.contentWindow.__LR; if (!LR) await new Promise(r => setTimeout(r, 50)); }
   if (!LR) { out.textContent = 'No test hook.'; return; }
   const W = 600, H = 400, PPM = 5, lines = [], res = [];

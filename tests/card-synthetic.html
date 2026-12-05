@@ -15,14 +15,14 @@ iframe{display:none}
 <p>Spec 001 validation 1. Renders card v1 with known perspective (tilt up to 15°), scale and colour cast (±30% per channel), blur and noise, then checks detection, scale and the retake path. Add <code>?n=60&seed=1</code> to change the run.</p>
 <pre id="out">Loading the app…</pre>
 <div id="thumbs"></div>
-<iframe id="app" src="../index.html#selftest"></iframe>
+<iframe id="app"></iframe>
 <script>
 (async () => {
   const out = document.getElementById('out'), log = s => { out.textContent += '\n' + s; };
   const qs = new URLSearchParams(location.search), N = +(qs.get('n') || 60);
   let seed = +(qs.get('seed') || 1); const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
   const R = (a, b) => a + (b - a) * rnd();
-  const fr = document.getElementById('app'); await new Promise(r => fr.addEventListener('load', r));
+  const fr = document.getElementById('app'); fr.src = '../index.html?fresh=' + Date.now() + '#selftest'; /* never a cached copy of the app */ await new Promise(r => fr.addEventListener('load', r));
   let LR = null; for (let k = 0; k < 100 && !LR; k++) { LR = fr.contentWindow.__LR; if (!LR) await new Promise(r => setTimeout(r, 50)); }
   if (!LR) { out.textContent = 'The app did not expose its test hook (#selftest).'; return; }
   out.textContent = 'Running ' + N + ' images…';

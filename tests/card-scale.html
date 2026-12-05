@@ -13,11 +13,11 @@ pre{white-space:pre-wrap;font:12px ui-monospace,Menlo,monospace}.ok{color:var(--
 <p>Spec 001 phase D, synthetic stand-in for validations 2 and 3. A disc test sheet panel (discs of 1, 2, 3, 4, 6 and 10 mm) and card v1 lie in one plane, photographed with perspective, a colour cast and noise. The app's card pipeline removes the perspective with the card homography and resamples the sheet plane to 5 px/mm; discs are then measured as dark connected regions. Also checks a 100 mm bar (length from the second moment, so rotation doesn't matter): it should be 500 px long.</p>
 <pre id="out">Loading the app…</pre>
 <div id="view"></div>
-<iframe id="app" src="../index.html#selftest"></iframe>
+<iframe id="app"></iframe>
 <script>
 (async () => {
   const out = document.getElementById('out'), qs = new URLSearchParams(location.search), PPM = +(qs.get('ppm') || 5);
-  const fr = document.getElementById('app'); await new Promise(r => fr.addEventListener('load', r));
+  const fr = document.getElementById('app'); fr.src = '../index.html?fresh=' + Date.now() + '#selftest'; /* never a cached copy of the app */ await new Promise(r => fr.addEventListener('load', r));
   let LR = null; for (let k = 0; k < 100 && !LR; k++) { LR = fr.contentWindow.__LR; if (!LR) await new Promise(r => setTimeout(r, 50)); }
   if (!LR) { out.textContent = 'No test hook.'; return; }
   // plane texture in mm (y down): disc panel x 5..115, y 10..135 with a 100 x 4 mm bar at y 123; card at x 125..217, y 45..103
@@ -60,6 +60,9 @@ pre{white-space:pre-wrap;font:12px ui-monospace,Menlo,monospace}.ok{color:var(--
     const comps = measure(A), bar = comps.reduce((a, c) => c.a > a.a ? c : a, {a: 0}), barMm = bar.len / PPM;
     const byD = {}; for (const c of comps) { if (c === bar || c.a < 3) continue; let best = null, bd = Infinity; for (const [d] of rows) { const e = Math.abs(Math.log(c.a / (Math.PI * d * d / 4 * PPM * PPM))); if (e < bd) { bd = e; best = d; } } (byD[best] = byD[best] || []).push(c.a / (PPM * PPM)); }
     lines.push(`tilt ${tilt}°${yaw ? ', sheet rotated ' + yaw + '°' : ''}, photo ${ppmPhoto} px/mm at the plane centre, cast ${gain.join('/')}: card ${card.pxPerMm.toFixed(2)} px/mm, skew ${(card.skew * 100).toFixed(1)}%, work image ${A.w}×${A.h}`);
+    const sarea = P => P.reduce((a, q, i) => { const r = P[(i + 1) % P.length]; return a + q[0] * r[1] - r[0] * q[1]; }, 0) / 2, ang = P => Math.atan2(P[1][1] - P[0][1], P[1][0] - P[0][0]) * 180 / Math.PI;
+    const sameHand = Math.sign(sarea(A.card.poly)) === Math.sign(sarea(card.poly)), dAng = Math.abs(((ang(A.card.poly) - ang(card.poly)) % 360 + 540) % 360 - 180), orientOk = sameHand && dAng < 5; allPass.push(orientOk);
+    lines.push(`  orientation: ${sameHand ? 'not mirrored' : 'MIRRORED'}, card edge angle ${ang(card.poly).toFixed(1)}° in the photo, ${ang(A.card.poly).toFixed(1)}° in the work image ${orientOk ? '✓' : '✗'}`);
     const barOk = Math.abs(barMm / 100 - 1) < .005; allPass.push(barOk);
     lines.push(`  100 mm bar → ${bar.len.toFixed(1)} px = ${barMm.toFixed(1)} mm (${((barMm / 100 - 1) * 100).toFixed(2)}%) ${barOk ? '✓' : '✗'}`);
     for (const [d, n] of rows) { const v = byD[d] || [], exp = Math.PI * d * d / 4, mean = v.reduce((a, b) => a + b, 0) / (v.length || 1), e = (mean / exp - 1) * 100, ok = v.length === n && Math.abs(e) < 5;

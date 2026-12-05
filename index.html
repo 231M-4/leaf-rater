@@ -944,8 +944,10 @@ async function analyzeCard(bmp, clf, quiet, lclf, card, pxPerMm) {
   // work = pxPerMm * Rot(phi) * mm - off, where mm are card-plane coordinates (H: mm -> photo). phi keeps the photo's orientation.
   const rot = W > Hh * 1.6, H = card.H, cw0 = CARD_V1.w, ch0 = CARD_V1.h, Hi = homography(card.poly, [[0, 0], [cw0, 0], [cw0, ch0], [0, ch0]]);
   if (!Hi) return {retake: 'skew'};
-  const c0 = hApply(H, cw0 / 2, ch0 / 2), c1 = hApply(H, cw0 / 2 + 1, ch0 / 2), phi = Math.atan2(c1[1] - c0[1], c1[0] - c0[0]) + (rot ? Math.PI / 2 : 0), co = Math.cos(phi), si = Math.sin(phi);
-  const mmToW = (X, Y) => [pxPerMm * (co * X - si * Y), pxPerMm * (si * X + co * Y)], wToMm = (u, v) => [(co * u + si * v) / pxPerMm, (-si * u + co * v) / pxPerMm];
+  const c0 = hApply(H, cw0 / 2, ch0 / 2), c1 = hApply(H, cw0 / 2 + 1, ch0 / 2), c2 = hApply(H, cw0 / 2, ch0 / 2 + 1), phi = Math.atan2(c1[1] - c0[1], c1[0] - c0[0]) + (rot ? Math.PI / 2 : 0), co = Math.cos(phi), si = Math.sin(phi);
+  // card coordinates are y-up and the photo is y-down: flip Y when H mirrors, so the work image is never a mirror image of the photo
+  const fy = ((c1[0] - c0[0]) * (c2[1] - c0[1]) - (c1[1] - c0[1]) * (c2[0] - c0[0])) < 0 ? -1 : 1;
+  const mmToW = (X, Y) => { Y *= fy; return [pxPerMm * (co * X - si * Y), pxPerMm * (si * X + co * Y)]; }, wToMm = (u, v) => [(co * u + si * v) / pxPerMm, fy * (-si * u + co * v) / pxPerMm];
   const photoToW = (x, y) => mmToW(...hApply(Hi, x, y));
   const bb = pts => { const f = pts.filter(q => isFinite(q[0]) && isFinite(q[1])), xs = f.map(q => q[0]), ys = f.map(q => q[1]); return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]; };
   const frame = bb([[0, 0], [W, 0], [W, Hh], [0, Hh]].map(q => photoToW(...q))), mW = 10 * pxPerMm;
@@ -983,7 +985,7 @@ async function analyzeCard(bmp, clf, quiet, lclf, card, pxPerMm) {
   const cc = {r: card.gains.r, g: card.gains.g, b: card.gains.b, wb: card.gains.wb, exposure: card.gains.exposure, used: card.gains.used};
   return {w, h, base, feat, leaf: seg.mask, labels, warn, bg: seg.bg, segMethod: seg.method, excl, panorama: rot, baseOrig, cc, pxPerMm,
     card: {poly, pxPerMmPhoto: ppmPhoto, pxPerMmWork: pxPerMm, skew: card.skew, crop: [Math.round(x0), Math.round(y0), Math.round(x1 - x0), Math.round(y1 - y0)],
-      perspective: 'corrected', H: card.H.map(v => +v.toPrecision(8)), plane: {phi: +phi.toFixed(6), ox, oy}}}; // work (u,v) -> photo: H · Rot(-phi) · ((u+ox, v+oy) / pxPerMm)
+      perspective: 'corrected', H: card.H.map(v => +v.toPrecision(8)), plane: {phi: +phi.toFixed(6), flipY: fy < 0, ox, oy}}}; // work (u,v) -> photo: H · FlipY · Rot(-phi) · ((u+ox, v+oy) / pxPerMm)
 }
 
 // src: Blob or an already-decoded bitmap. card: result of readCard on the same photo (card mode), or null.

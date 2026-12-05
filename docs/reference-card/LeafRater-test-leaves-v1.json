@@ -1,0 +1,26 @@
+{
+ "leaf_area_mm2": 5281.4,
+ "diseased": {
+  "necrotic_mm2": 98.37,
+  "chlorotic_mm2": 202.63,
+  "pct_necrotic": 1.863,
+  "pct_chlorotic": 3.837,
+  "pct_diseased": 5.699,
+  "lesions_necrotic_plus_1mm_halo": 9,
+  "lesions_necrotic_only": 9,
+  "lesion_areas_mm2_core_plus_halo": [
+   50.27,
+   28.27,
+   28.27,
+   19.63,
+   19.63,
+   19.63,
+   12.57,
+   12.57,
+   4.91
+  ]
+ },
+ "healthy": {
+  "pct_diseased": 0.0
+ }
+}

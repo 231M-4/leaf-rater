@@ -49,6 +49,16 @@ Spec 001: reference card, colour correction, fixed physical scale, lesion measur
   - `Shade` is badly underexposed (card white at L* 47; exposure gain 11.8). The correction makes its leaf much too light. A tone curve fitted through all five greys does no better (L* 53), so in that photo the card and the leaf did not get the same light or the same processing.
 - Contrast between W and G2 grows as the photo gets darker (linear ratio 3.8 in bright photos, 9.8 in `Shade`): the phone's tone curve depends on the scene.
 
+**Real photos, third set (5 Dec 2026): ruler passes (spec item 2)**
+- New `Flat` (12 MP, about 15 cm away, skew 0.9%): 100 mm on the tape reads 100.2 mm (+0.17%).
+- New `Tilted` (skew 7.1%, accepted): 100 mm reads 100.0 mm (+0.01 to +0.07%). The perspective correction holds on a real photo.
+- The card's own printed millimetre scale reads −0.3% in both, the precision of the method over 48 mm.
+
+**Test leaves for the colour test**
+- `docs/reference-card/LeafRater-test-leaves-v1.pdf` (made by `make-test-leaves.py`; expected values also in `LeafRater-test-leaves-v1.json`): a healthy leaf H and a diseased leaf D with the same outline, 5,281 mm² each. D: necrotic 98.4 mm² (1.86%), chlorotic 202.6 mm² (3.84%), 5.70% diseased, 9 lesions (7 with a 1 mm halo).
+- A render of the PDF at 28 px/mm counts D at 1.86% necrotic and 3.83% chlorotic.
+- Printed colours are not leaf tissue, so this tests whether the score stays the same across lights, not how well tissue is classified.
+
 **Still open**
 - **Tilt** is now corrected by perspective warping (decided after the build; the spec listed it as out of scope). The 10% skew limit stays. Not covered by the synthetic tests: lens distortion, and leaves that curl up out of the sheet plane.
 - **Halo width** is quantised to whole pixels (0.2 mm at 5 px/mm); a 1 mm halo area reads within ±6%.

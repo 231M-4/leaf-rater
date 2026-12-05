@@ -483,7 +483,7 @@ function detectCard(bmp) {
   const t0 = performance.now(), W = bmp.width, Hh = bmp.height, s1 = Math.min(1, Math.sqrt(1.2e6 / (W * Hh)));
   const D = grabRegion(bmp, 0, 0, W, Hh, Math.max(W, Hh) * s1); if (!D) return {found: false, ok: false, reason: 'nocard'};
   let reason = 'nocard';
-  for (const T of [30, 40, 22]) {
+  for (const T of [30, 40, 22, 50, 60]) { // 50 and 60: weakly printed black squares (L* 30-45 in bright light); tried last, so they never change a photo the stricter thresholds already read
     const cs = cardCandidates(D.L, D.w, D.h, T); if (cs.length < 4) continue;
     for (const {q} of cardQuads(cs)) {
       const ref = q.map(c => { const [x, y] = regionToPhoto(D, c.x - .5, c.y - .5); return refineFid(bmp, x, y, c.side * D.sx * 1.1); });

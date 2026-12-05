@@ -39,6 +39,16 @@ Spec 001: reference card, colour correction, fixed physical scale, lesion measur
 - **Colour correction on the control leaf:** the linear contrast between the W and G2 patches, which a fixed print should keep constant, varied from 4.7 to 8.7 between photos. The phone applies a different tone curve per photo, which one exposure and white-balance gain cannot undo. The `shaded` photo got an exposure gain of 2.96 and its leaf went from L* 37 to 61; the other two stayed at 36–40. The diagonal-gain model of spec 001 is not enough on these photos.
 - Printed K and G3 patches are almost equally dark (L* 29–34), so the print has little range at the dark end.
 
+**Real photos, second set (5 Dec 2026)**
+- The printed card measures correctly, and the card PDF matches the app's geometry (corner-square centres 79 × 45 mm apart). So the −1% of the first set came from the setup. The camera was only 11–14 cm from the table, where a height difference of 1 mm changes the scale by about 1% (a curled card corner, a cupped tape).
+- **Ruler, new `Flat`** (skew 0.7%): the tape's millimetre period, from a frequency fit over 129 mm, reads 0.994 mm, so 100 mm reads 99.4 mm (**−0.6%, within the 1% target**). Checked against the card's own printed millimetre scale, which reads within ±0.3% of 1 mm in every photo.
+- **New `Tilted`:** skew 15%, over the 10% limit, so the app asks for a retake. Measured anyway: −1.35%. A moderate tilt (skew under 10%) is still to be photographed.
+- **Card detection fix:** in `Light` the card was not found. Its corner squares photographed at L* 24–44 (weak printer black, bright light), lighter than every dark threshold tried (22, 30, 40). Thresholds 50 and 60 are now tried last. The synthetic tests still pass, including the retake when a corner square is covered.
+- **Control leaf (agar, card raised to leaf height):** the median leaf colour (L*, a*, b*) was 37.2/−21.7/23.0 under `Light`, 39.2/−19.7/31.8 under `Natural light` and 13.7/−11.3/15.1 under `Shade`. After correction: 34.0/−20.4/21.0, 36.7/−19.1/29.7 and 51.2/−27.7/36.2.
+  - The phone's own white balance was already close (card gains R 0.97–0.99, B 1.05). The correction barely changes `Light` and `Natural light`, and their 9-unit difference in b* remains.
+  - `Shade` is badly underexposed (card white at L* 47; exposure gain 11.8). The correction makes its leaf much too light. A tone curve fitted through all five greys does no better (L* 53), so in that photo the card and the leaf did not get the same light or the same processing.
+- Contrast between W and G2 grows as the photo gets darker (linear ratio 3.8 in bright photos, 9.8 in `Shade`): the phone's tone curve depends on the scene.
+
 **Still open**
 - **Tilt** is now corrected by perspective warping (decided after the build; the spec listed it as out of scope). The 10% skew limit stays. Not covered by the synthetic tests: lens distortion, and leaves that curl up out of the sheet plane.
 - **Halo width** is quantised to whole pixels (0.2 mm at 5 px/mm); a 1 mm halo area reads within ±6%.

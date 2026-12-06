@@ -59,6 +59,29 @@ Spec 001: reference card, colour correction, fixed physical scale, lesion measur
 - A render of the PDF at 28 px/mm counts D at 1.86% necrotic and 3.83% chlorotic.
 - Printed colours are not leaf tissue, so this tests whether the score stays the same across lights, not how well tissue is classified.
 
+**Real photos, fourth set (6 Dec 2026): disc sheet reprint, test leaves under three lights**
+- **Disc sheet, printed with a fine black-and-white setting** (card 19.8 px/mm, skew 2.2%). Through the pipeline at 5 px/mm: 10 mm +0.9%, 6 mm +4.3%, 4 mm +6.3%, 3 mm +8.2%, 2 mm +9.8% (first print: −0.6, +4.4, +8.5, +11.5, +16%). Measured directly at 20 px/mm with a threshold midway between paper and ink, every disc still has a dark rim of 0.07–0.08 mm, so the oversize is ink spread in the print. Discs of 2–4 mm still miss the 5% target; this is a property of the print, not the pipeline.
+- **Test leaves (`Light_d`, `Natural light_d`, `Shade_d`):** card found in all three (15–18 px/mm, skew 1.2–3.3%). Each photo was cropped to the sheet, as a user would frame it (with the table in the frame border, the colour leaf detection takes the whole sheet as leaf). Ground-truth labels came from the PDF geometry, fitted to each photo from the lesion centres (residual ≤ 0.14 mm rms). For each mode, a throwaway classifier was trained on one photo (3,000 pixels per class, 0.3 mm away from every boundary) and rated all three; 5 repeats.
+- **Colour.** The same printed green, as median L*/a*/b* of leaf H:
+  - standard: 32.8/−9.6/14.4 (`Light`), 45.3/−14.0/23.0 (`Natural light`), 32.2/−12.2/24.8 (`Shade`);
+  - card: 51.4/−14.0/19.1, 63.3/−18.3/30.3, 47.9/−16.4/31.8.
+  The correction brightens everything (exposure gains 2.2–2.6) but does not bring the three photos together: the L* spread is 13 without the card and 15 with it. As with the control leaf, the card and the leaf do not get the same tone curve.
+- **Scores across lights** (true: H 0%, D 5.70% = necrotic 1.86 + chlorotic 3.84; mean of 5 repeats, cross-light cases only):
+
+  | Trained on | Mode | H, worst | D % diseased, range |
+  |---|---|---|---|
+  | `Light` | standard | 0.00 | 5.41–5.48 |
+  | `Light` | card | 0.01 | 5.30–5.44 (in `Shade` the necrotic/chlorotic split is off: 2.70/2.61) |
+  | `Natural light` | standard | **5.78** (`Light`) | 6.93–**19.28** |
+  | `Natural light` | card | 0.56 | 5.63–6.12 |
+  | `Shade` | standard | 0.72 | 5.65–6.74 |
+  | `Shade` | card | 1.57 | 5.86–7.04 |
+
+  On the same photo it was trained on, every classifier reads D within 0.6 pp and H ≤ 0.4%.
+- **Reading.** The card removed the one large failure: a classifier trained on the brightest photo read the darker `Light` photo's healthy leaf as necrotic (H 5.8%, D 19%), the shading problem in the lessons above. With the card the worst case is H 1.6% and D 7.0%. The other cases are about as good without the card. The card's grey-patch correction does not equalise the leaf colour, so it narrows the problem but does not solve it.
+- **Card geometry.** In all three photos the card's right-hand edge (hollow square side) is 0.8–1.6% longer than its left-hand edge. The fiducial centres match the fit, and the right-hand squares are not larger, so the card is not tilted towards the camera. The printed card is slightly trapezoidal, or bowed. The homography reads this as a tilt and carries it across the sheet: leaf D, about 15 cm from the card, measures 4,821–4,956 mm² instead of 5,281 (−6 to −9%), and H, beside the card, −2 to −3%. In the raw photos H and D have the same size (ratio 0.99–1.00). The sheet's own scale is also 1.5–2% smaller than the card's, so the test-leaf sheet may have printed at about 98%. To check: the 100 mm line on the printed sheet, and the left and right fiducial spacing on the card (both should be 45.0 mm between square centres).
+- Test hook: `#selftest` also exposes `computeFeatures`, `trainRF`, `classify`, `analyze`, `segmentAuto` and `F`, to train and rate from a test page.
+
 **Still open**
 - **Tilt** is now corrected by perspective warping (decided after the build; the spec listed it as out of scope). The 10% skew limit stays. Not covered by the synthetic tests: lens distortion, and leaves that curl up out of the sheet plane.
 - **Halo width** is quantised to whole pixels (0.2 mm at 5 px/mm); a 1 mm halo area reads within ±6%.

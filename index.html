@@ -1498,7 +1498,7 @@ $('#zipInput').addEventListener('change', e => { const f = e.target.files && e.t
 $('#batchInput').addEventListener('change', e => { if (e.target.files && e.target.files.length && S) runBatch(e.target.files); });
 
 // test hook: pure functions for tests/*.html, only when the page is opened with #selftest
-if (location.hash === '#selftest') window.__LR = {CARD_V1, cardCanvas, detectCard, analyzeCard, resampleCrop, polyMask, readCard, readPatches, fitGains, applyGains, toSrgb8, cardCandidates, cardQuads, grabRegion, refineFid, checkBar, homography, hApply, hScale, decode, mkCanvas, GLUT, lstar8, findLesions, lesionRecord, lesionStats, labelsFromMaskData, LESION_DEFAULT};
+if (location.hash === '#selftest') window.__LR = {CARD_V1, cardCanvas, detectCard, analyzeCard, resampleCrop, polyMask, readCard, readPatches, fitGains, applyGains, toSrgb8, cardCandidates, cardQuads, grabRegion, refineFid, checkBar, homography, hApply, hScale, decode, mkCanvas, GLUT, lstar8, findLesions, lesionRecord, lesionStats, labelsFromMaskData, LESION_DEFAULT, computeFeatures, trainRF, classify, analyze, segmentAuto, F};
 DB.open().then(async ok => { try { if (ok && navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {} }).then(migrate).then(() => viewHome('rate'));
 })();
 </script>

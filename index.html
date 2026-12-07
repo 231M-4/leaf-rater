@@ -336,6 +336,9 @@ function finishMask(m, w, h) {
 }
 
 /* ---------- reference card v1 (spec 001): geometry, detection, homography ---------- */
+// framing rule (lens distortion, measured Dec 2026): the 4-point homography can't model barrel distortion, so keep the leaf near the card and small in the frame
+const CARD_FRAMING = 'Lay the card so it touches the leaf, and hold the phone back far enough that card and leaf fill no more than about half the width of the photo. Use the normal 1× lens, not the 0.5× wide lens. Phone lenses bend the picture slightly towards its edges, so a leaf that reaches far from the card measures a few % too small.';
+const FRAMING_MAX = 0.5; // farthest leaf pixel from the card centre, as a fraction of the photo's half-diagonal on the sheet; 0.5 is about 3-4% area error at the distortion measured
 // Card coordinates are mm with the origin at the card's bottom-left corner, x right, y up.
 const CARD_V1 = {
   id: 'v1', w: 92, h: 58, fidSize: 7, hole: 2.94,
@@ -820,7 +823,7 @@ async function viewClf() {
     const ld = C.lesionDef, cardM = isCard(C);
     html = `<section class="panel"><p class="eyebrow">${esc(C.crop)} · training version ${next}</p>
       <p class="modeline">input: ${modeLabel(C)}</p>
-      ${cardM ? '<p class="muted" style="font-size:13px">Every photo must show the reference card, flat on the sheet next to the leaf, with all four black corner squares visible.</p>' : ''}
+      ${cardM ? '<p class="muted" style="font-size:13px">Every photo must show the reference card, flat on the sheet next to the leaf, with all four black corner squares visible. ' + CARD_FRAMING + '</p>' : ''}
       <details><summary style="cursor:pointer;font-weight:600">Lesion definition: ${esc(lesionDefText(ld, cardM))}</summary>
         <div class="stack" style="margin-top:10px">
           <label class="field">A lesion is<select id="ld-type"><option value="necrotic" ${ld.type === 'necrotic' ? 'selected' : ''}>the necrotic core only</option><option value="necrotic+halo" ${ld.type === 'necrotic+halo' ? 'selected' : ''}>the necrotic core plus its chlorotic halo</option></select></label>
@@ -886,6 +889,7 @@ async function viewSession() {
   const refWarn = refs.some(r => r.pct.dis > 2);
   html += `<section class="panel"><p class="eyebrow">${esc(S.crop)} · ${S.clfRef ? esc(S.clfRef.name) + ' · ' + esc(S.clfRef.clfId) : ''}</p>
     <p class="modeline">input: ${modeLabel(S)}<br>lesions: ${esc(lesionDefText(S.lesionDef, isCard(S)))}</p>
+    ${isCard(S) ? `<p class="muted" style="font-size:13px">${CARD_FRAMING}</p>` : ''}
     <div class="steps">
       <div class="step ${refs.length ? 'done' : ''}"><span class="n"></span><div class="body"><b>Control leaf</b><span class="muted">A fully healthy leaf photographed under today's conditions. It is rated like any other leaf and logged under code REF; it should read close to 0 %.</span>
         ${refs.length ? `<span class="muted" style="font-family:var(--mono);font-size:12.5px">${refs.map(r => r.imageId + ' ' + fmt(r.pct.dis) + '%').join(' · ')}</span>` : ''}
@@ -982,9 +986,12 @@ async function analyzeCard(bmp, clf, quiet, lclf, card, pxPerMm) {
   await classify(clf, feat, seg.mask, labels, w, h, 'Classifying tissue…', quiet);
   const warn = []; if (seg.frac < .02) warn.push('Very little leaf was found. Check the background contrast, or outline the leaf with the Leaf brush.'); if (seg.edge > 40) warn.push('The leaf touches the edge of the photo, so part of it may be missing from the rating.');
   if (rot) warn.push('Panorama: a stitched photo is not one flat view, so the perspective correction is only exact near the card and areas far along the leaf are approximate.');
+  const cc0 = toWork(...hApply(H, cw0 / 2, ch0 / 2)); let far2 = 0; for (let v = 0; v < h; v++) for (let u = 0; u < w; u++) if (seg.mask[v * w + u]) { const q = (u + .5 - cc0[0]) ** 2 + (v + .5 - cc0[1]) ** 2; if (q > far2) far2 = q; }
+  const farMm = Math.sqrt(far2) / pxPerMm, extent = farMm / (Math.hypot(W, Hh) / 2 / ppmPhoto);
+  if (!rot && far2 && extent > FRAMING_MAX) warn.push(`Framing: the leaf reaches ${Math.round(farMm)} mm from the card centre, ${Math.round(extent * 100)}% of the way to the photo corner (aim for ${FRAMING_MAX * 100}% or less). Lens distortion can make mm² areas read a few % low; % diseased is barely affected. Next time keep the card touching the leaf and hold the phone further back.`);
   const cc = {r: card.gains.r, g: card.gains.g, b: card.gains.b, wb: card.gains.wb, exposure: card.gains.exposure, used: card.gains.used};
   return {w, h, base, feat, leaf: seg.mask, labels, warn, bg: seg.bg, segMethod: seg.method, excl, panorama: rot, baseOrig, cc, pxPerMm,
-    card: {poly, pxPerMmPhoto: ppmPhoto, pxPerMmWork: pxPerMm, skew: card.skew, crop: [Math.round(x0), Math.round(y0), Math.round(x1 - x0), Math.round(y1 - y0)],
+    card: {poly, pxPerMmPhoto: ppmPhoto, pxPerMmWork: pxPerMm, skew: card.skew, extent: far2 ? +extent.toFixed(3) : null, crop: [Math.round(x0), Math.round(y0), Math.round(x1 - x0), Math.round(y1 - y0)],
       perspective: 'corrected', H: card.H.map(v => +v.toPrecision(8)), plane: {phi: +phi.toFixed(6), flipY: fy < 0, ox, oy}}}; // work (u,v) -> photo: H · FlipY · Rot(-phi) · ((u+ox, v+oy) / pxPerMm)
 }
 
@@ -1094,7 +1101,7 @@ function viewRetake(det, kind) {
   setActions(''); setTop('Retake the photo', '', () => train ? viewClf() : viewSession());
   $('#view').innerHTML = `<section class="panel">
     <div class="note">${esc(CARD_MSG[det && det.reason] || CARD_MSG.nocard)}</div>
-    <p>Nothing was saved. ${train ? 'This classifier' : 'This session'} uses the reference card, so every photo must show it: flat on the sheet next to the leaf, all four black corner squares in view, the phone held parallel to the sheet.</p>
+    <p>Nothing was saved. ${train ? 'This classifier' : 'This session'} uses the reference card, so every photo must show it: flat on the sheet next to the leaf, all four black corner squares in view, the phone held parallel to the sheet. ${CARD_FRAMING}</p>
     ${det && det.found && det.reason === 'skew' ? `<p class="muted" style="font-size:13px">Measured skew ${fmt(det.skew * 100)}%; the limit is 10%.</p>` : ''}
     ${det && det.reason === 'big' ? `<p class="muted" style="font-size:13px">At this classifier's scale the leaf would need ${fmt(det.mp)} megapixels; the limit is ${MAX_CARD_PX / 1e6}. Photograph part of the leaf, or use a classifier with fewer pixels per mm.</p>` : ''}
     ${det && det.reason === 'far' ? `<p class="muted" style="font-size:13px">The photo has fewer pixels per mm at the card than the classifier analyses at, so detail would have to be invented.</p>` : ''}
